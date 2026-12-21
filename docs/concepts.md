@@ -54,6 +54,19 @@ stateDiagram-v2
     failed --> [*]
     needs_user --> [*]
     cancelled --> [*]
+
+    classDef wait fill:#2563eb,stroke:#93c5fd,color:#fff,stroke-width:2px
+    classDef work fill:#7c3aed,stroke:#c4b5fd,color:#fff,stroke-width:2px
+    classDef good fill:#16a34a,stroke:#86efac,color:#fff,stroke-width:2px
+    classDef bad fill:#dc2626,stroke:#fca5a5,color:#fff,stroke-width:2px
+    classDef ask fill:#ca8a04,stroke:#fde047,color:#fff,stroke-width:2px
+    classDef stop fill:#475569,stroke:#cbd5e1,color:#fff,stroke-width:2px
+    class queued wait
+    class running,verifying,merging work
+    class succeeded good
+    class failed bad
+    class needs_user ask
+    class cancelled stop
 ```
 
 | State | Meaning |
@@ -106,17 +119,24 @@ Bridge works in a separate git worktree per task, starts from where you left off
 
 ```mermaid
 sequenceDiagram
+    autonumber
     participant U as Your checkout
     participant B as Bridge
     participant W as Worker (worktree)
+    rect rgba(59, 130, 246, 0.12)
     B->>U: snapshot branch + uncommitted files<br/>as refs/bridge/base/<id>
     B->>W: git worktree add ~/.bridge/worktrees/<id><br/>-b bridge/<id> <snapshot>
+    end
+    rect rgba(249, 115, 22, 0.12)
     W->>W: work, commit on bridge/<id>
     W->>W: git rebase --onto <target> refs/bridge/base/<id>
     W->>W: run verification
+    end
+    rect rgba(34, 197, 94, 0.14)
     B->>W: run verification again (independently)
     B->>U: git merge --ff-only bridge/<id> into <target>
     B->>B: delete worktree and branch
+    end
 ```
 
 1. **Check the target.** `target_branch` must already exist when you submit; otherwise `submit_task` rejects the task.

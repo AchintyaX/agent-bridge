@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.svg" alt="agent-bridge logo" width="96"></p>
+
 # agent-bridge
 
 **Let Claude Code and Cursor delegate tasks to each other: sandboxed, verified, merged.**

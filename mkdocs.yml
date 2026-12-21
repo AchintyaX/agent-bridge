@@ -5,25 +5,34 @@ repo_url: https://github.com/AchintyaX/agent-bridge
 repo_name: AchintyaX/agent-bridge
 edit_uri: edit/main/docs/
 
+copyright: >-
+  MIT licensed &middot; Logo: <a href="https://github.com/jdecked/twemoji">Twemoji</a> bridge-at-night, CC-BY 4.0
+
 theme:
   name: material
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
+  font:
+    text: Inter
+    code: JetBrains Mono
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: indigo
-      accent: amber
+      primary: custom
+      accent: custom
       toggle:
-        icon: material/brightness-7
+        icon: material/weather-night
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: indigo
-      accent: amber
+      primary: custom
+      accent: custom
       toggle:
-        icon: material/brightness-4
+        icon: material/weather-sunny
         name: Switch to light mode
   features:
     - navigation.tabs
+    - navigation.instant
     - navigation.sections
     - navigation.top
     - navigation.indexes
@@ -33,6 +42,9 @@ theme:
     - search.suggest
     - search.highlight
     - toc.follow
+
+extra_css:
+  - stylesheets/extra.css
 
 markdown_extensions:
   - admonition

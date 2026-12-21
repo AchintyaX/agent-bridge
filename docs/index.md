@@ -1,6 +1,36 @@
+---
+title: agent-bridge
+hide:
+  - navigation
+  - toc
+---
+
+<div class="ab-hero" markdown>
+
+![agent-bridge logo](assets/logo.svg)
+
 # agent-bridge
 
-**Let Claude Code and Cursor hand work to each other, and get it back verified and merged.**
+<p class="ab-tagline">Let Claude Code and Cursor hand work to each other, and get it back verified and merged.</p>
+
+[Get started](installation.md){ .md-button .md-button--primary }
+[View on GitHub](https://github.com/AchintyaX/agent-bridge){ .md-button }
+
+</div>
+
+```bash
+uv tool install git+https://github.com/AchintyaX/agent-bridge.git
+bridge setup
+```
+
+<div class="ab-features" markdown>
+<div markdown>**Native delegation**<p>Both CLIs talk to Bridge over MCP.</p></div>
+<div markdown>**Isolated**<p>A git worktree and branch per task.</p></div>
+<div markdown>**Contained**<p>Every worker runs under <code>sandbox-exec</code>.</p></div>
+<div markdown>**Verified**<p>Bridge runs your checks before it merges.</p></div>
+</div>
+
+## What it is
 
 agent-bridge (command: `bridge`) is a small local server. One coding agent, the **caller**, submits a task. Bridge starts a headless session of the other agent, the **worker**, in its own git worktree, wrapped in a macOS `sandbox-exec` profile that limits where it can write. It follows the worker's progress through the notes the worker writes, runs your verification commands itself, and fast-forward merges the result into your branch. It never pushes.
 
@@ -41,6 +71,20 @@ flowchart LR
     V -- "all commands exit 0" --> M
     M -- "git merge --ff-only" --> T[(your target branch)]
     D -- "progress" --> C
+
+    classDef caller fill:#2563eb,stroke:#93c5fd,color:#fff,stroke-width:2px
+    classDef core fill:#7c3aed,stroke:#c4b5fd,color:#fff,stroke-width:2px
+    classDef worker fill:#ea580c,stroke:#fdba74,color:#fff,stroke-width:2px
+    classDef check fill:#16a34a,stroke:#86efac,color:#fff,stroke-width:2px
+    classDef target fill:#db2777,stroke:#f9a8d4,color:#fff,stroke-width:2px
+    class C caller
+    class S,R,D core
+    class X worker
+    class V,M check
+    class T target
+    style You fill:#3b82f61a,stroke:#3b82f6
+    style B fill:#8b5cf61a,stroke:#8b5cf6
+    style W fill:#f973161a,stroke:#f97316
 ```
 
 ## Where next
