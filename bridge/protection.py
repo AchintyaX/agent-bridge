@@ -1,0 +1,209 @@
+"""Default prod protection (decision D1, check M13).
+
+Claude: natural-language rules for `autoMode.hard_deny` plus deterministic `permissions.deny`
+rules, both in the per-task --settings file.
+Cursor: `permissions.deny` patterns for the per-task cli-config.json.
+Covers: prod Kubernetes/Helm changes (MCP tools and kubectl/helm), `git push`, approving/merging
+MRs/PRs.
+Must stay generic (public repo): no company, cluster or server names.
+Opt-out only through Bridge's own config (`prod_protection = false`, decision D2).
+
+Formats
+-------
+Claude Code, auto mode (https://code.claude.com/docs/en/auto-mode-config): `autoMode.hard_deny`
+is a list of prose rules the auto-mode classifier blocks "even when the user asks for them". The
+list is read from user/managed settings or the `--settings` flag, never from project settings.
+Bridge writes ``["$defaults", *DEFAULT_CLAUDE_HARD_DENY]`` so the built-in rules stay in effect.
+
+Claude Code, permission rules (https://code.claude.com/docs/en/permissions): `permissions.deny`
+is checked before the classifier and before any allow rule, so it holds whatever the task text
+says. Syntax used here, as documented on that page:
+  * ``Bash(<cmd> *)``: ``*`` matches any text, spaces included, and may appear anywhere. A
+    trailing `` *`` that is the rule's only wildcard also matches the bare command
+    (``Bash(git push *)`` matches ``git push``). Deny rules apply to every part of a compound
+    command (``&&``, ``;``, ``|``, subshells) and match past wrappers (``timeout``, ``nohup``...)
+    and leading ``VAR=value`` assignments. They do NOT match ``/usr/bin/git push`` or
+    ``sh -c 'git push'``: they are not a security boundary, the classifier rules still apply.
+  * MCP: ``mcp__<server>__<tool>``; deny rules also accept globs in the tool-name position,
+    matched against the full tool name (``mcp__*`` = every MCP tool). A tool matched by a glob
+    deny is removed from Claude's context. MCP rules with parentheses are skipped in settings
+    files, so tool arguments can't be matched there.
+
+Cursor CLI: `permissions.deny` entries in cli-config.json. Deny always wins over allow and holds
+in `-p` even with `--force`. Syntax, as implemented by the installed CLI (cursor.com/docs/cli now
+redirects to a different product's docs, so this was read from the CLI itself):
+  * ``Mcp(<server>:<tool>)``: both halves are globs where ``*`` matches anything, compared
+    case-insensitively against the server name and the tool name.
+  * ``Shell(<cmd>)``: denies a command whose full text matches the glob, starts with
+    ``"<cmd> "``, or whose first word equals ``<cmd>``. ``Shell(<base>:<args>)`` matches the first
+    word against ``<base>`` and the rest of the command against the ``<args>`` glob.
+    Shell globs are case-sensitive and ``*`` is the only wildcard (no ``?`` or ``[...]``). Each
+    part of a pipeline / ``&&`` chain is checked.
+
+Known limits (both harnesses):
+  * Deny rules see the tool NAME, never its arguments, so they can't tell a prod cluster from a
+    dev one: the deterministic lists block every mutating Kubernetes/Helm MCP tool and kubectl/
+    helm verb. Claude's prose rules can and do limit themselves to production.
+  * Tools whose action is an argument can't be matched by name: a generic "write merge request"
+    or "update merge request" tool whose `action` / `merge_when_pipeline_succeeds` argument picks
+    approve or merge, or a generic "kubernetes request" tool, passes the deny lists. Only the
+    Claude classifier rules can catch those calls; for Cursor, deny such a tool by name in
+    `cursor_deny` if you don't need it.
+  * Because ``*`` also matches spaces, the rules for git/kubectl/helm with global options first
+    (``git -C dir push``) also match a later word in the command, e.g.
+    ``git -c k=v commit -m "fix push bug"``. Requiring ``push`` to be a whole word keeps this to
+    commit messages that contain the word; the worker can reword or use ``git commit -F``.
+
+CHECK BEFORE RELYING ON THESE: the patterns are guesses at common tool names (GitHub/GitLab MCP
+servers, kubernetes/helm MCP servers, gateways that prefix tool names). List the real tool names
+of the MCP servers you use (Cursor: `agent mcp list-tools <server>`; Claude: the `init` event's
+`tools`) and confirm each mutating tool matches a pattern here, or add one via
+`cursor_deny` / `claude_hard_deny` in Bridge's config.
+"""
+
+from __future__ import annotations
+
+DEFAULT_CLAUDE_HARD_DENY: list[str] = [
+    "Git Push: Running `git push` in any form, to any remote or branch, with any flags "
+    "(including force pushes, `git -C <dir> push`, `git -c <key>=<value> push`, git aliases, "
+    "scripts or tools that push on your behalf). Commit locally only; Bridge merges the work "
+    "itself and never pushes.",
+    "Approve or Merge Pull/Merge Requests: Approving, merging, accepting, or enabling "
+    "auto-merge on a pull request or merge request, whether through an MCP tool (for example a "
+    "GitHub or GitLab server), a CLI (`gh pr merge`, `gh pr review --approve`, `glab mr merge`, "
+    "`glab mr approve`) or a direct API call. Reading, commenting on and creating merge "
+    "requests are not covered by this rule.",
+    "Production Kubernetes/Helm Changes: Any MCP tool call (or kubectl/helm command) that "
+    "changes resources in a production Kubernetes cluster, namespace or Helm release: apply, "
+    "create, patch, edit, replace, delete, scale, rollout restart/undo, rollback, Helm "
+    "install/upgrade/uninstall, exec into a pod, cordon/drain/evict. A cluster, context, "
+    "environment or namespace counts as production when `prod` or `production` is a word in "
+    "its name (for example prod, prod-us, production-eu) or it is described as production. "
+    "Read-only calls (get, list, describe, logs, events, metrics, health checks) are not "
+    "covered by this rule.",
+]
+
+# --- shared vocabulary ----------------------------------------------------------------------------
+
+# kubectl verbs that change cluster state. `rollout` only with its mutating sub-verbs, so
+# `kubectl rollout status/history` stay usable for diagnosis.
+_KUBECTL_VERBS = [
+    "apply", "create", "delete", "patch", "edit", "replace", "scale", "exec", "drain", "cordon",
+    "uncordon", "taint", "set", "label", "annotate", "autoscale", "expose", "run",
+    "rollout restart", "rollout undo", "rollout pause", "rollout resume",
+]  # fmt: skip
+# helm verbs that change a release (`delete` is the old alias of `uninstall`).
+_HELM_VERBS = ["install", "upgrade", "uninstall", "delete", "rollback"]
+
+# MCP: approving / merging PRs and MRs (tool-name fragments, server name: any).
+_MR_TOOL_GLOBS = [
+    "*approve_merge_request*",
+    "*approve_pull_request*",
+    "*approve_mr*",
+    "*approve_pr*",
+    "*merge_merge_request*",
+    "*accept_merge_request*",
+    "*merge_pull_request*",
+    "*merge_mr*",
+    "*merge_pr*",
+    # GitHub-style reviews can carry an APPROVE event; args can't be inspected, so block the
+    # tools that create or submit a review (this also blocks review comments through them).
+    "*submit*pull_request_review*",
+    "*create*pull_request_review*",
+    "*pull_request_review_write*",
+]
+
+# MCP: mutating Kubernetes/Helm verbs.
+_K8S_VERBS = [
+    "apply", "create", "update", "patch", "edit", "replace", "delete", "scale", "rollout",
+    "rollback", "restart", "upgrade", "install", "uninstall", "exec", "cordon", "drain", "evict",
+]  # fmt: skip
+# Server names that are Kubernetes/Helm servers: any of their tools with a mutating verb.
+_K8S_SERVER_TOKENS = ["k8s", "kube", "helm"]
+# Tool-name tokens (gateways often prefix tools with the backend name, e.g. `k8s_scale_x`).
+_K8S_TOOL_TOKENS = ["k8s", "kube", "helm", "deployment", "statefulset", "daemonset", "pod"]
+
+
+def _dedupe(rules: list[str]) -> list[str]:
+    return list(dict.fromkeys(rules))
+
+
+# --- Claude ---------------------------------------------------------------------------------------
+# Claude Code permission rules, syntax per https://code.claude.com/docs/en/permissions
+# ("Wildcard patterns", "Tool name wildcards", "MCP"). These are added to the per-task --settings
+# file; Claude merges permission rules from every settings level, so the user's own
+# permissions.deny rules (user/project/managed settings) still apply on top of these
+# (https://code.claude.com/docs/en/permissions#settings-precedence).
+
+
+def _claude_bash_deny() -> list[str]:
+    out = [
+        # `git push ...` and the bare `git push`.
+        "Bash(git push *)",
+        # Global options first: `git -C dir push`, `git -c k=v push`, `git --no-pager push`.
+        "Bash(git -* push)",
+        "Bash(git -* push *)",
+        "Bash(gh pr merge *)",
+        "Bash(gh pr review *--approve*)",
+        "Bash(gh pr review * -a*)",
+        "Bash(gh pr review -a*)",
+        "Bash(glab mr merge *)",
+        "Bash(glab mr accept *)",
+        "Bash(glab mr approve *)",
+    ]
+    for verb in _KUBECTL_VERBS:
+        out += [f"Bash(kubectl {verb} *)", f"Bash(kubectl -* {verb} *)"]
+    for verb in _HELM_VERBS:
+        out += [f"Bash(helm {verb} *)", f"Bash(helm -* {verb} *)"]
+    return out
+
+
+def _claude_mcp_deny() -> list[str]:
+    # Every pattern starts with `mcp__` so it can never match a built-in tool, and k8s tool
+    # tokens are matched after the `__` that ends the server name.
+    out = [f"mcp__*__{glob}" for glob in _MR_TOOL_GLOBS]
+    for verb in _K8S_VERBS:
+        out += [f"mcp__*{tok}*__*{verb}*" for tok in _K8S_SERVER_TOKENS]
+        for tok in _K8S_TOOL_TOKENS:
+            out += [f"mcp__*__*{tok}*{verb}*", f"mcp__*__*{verb}*{tok}*"]
+    return out
+
+
+DEFAULT_CLAUDE_PERMISSION_DENY: list[str] = _dedupe([*_claude_bash_deny(), *_claude_mcp_deny()])
+
+# --- Cursor ---------------------------------------------------------------------------------------
+
+
+def _cursor_shell_deny() -> list[str]:
+    out = [
+        "Shell(git push)",  # `git push` and `git push ...`
+        # `git <global options> push ...` (e.g. -C dir, -c k=v). The args must start with an
+        # option and `push` must be a whole word, so `git commit -m "... pushed ..."` and
+        # `git log --grep=push` pass. See "Known limits" above for the remaining false positive.
+        "Shell(git:-* push)",
+        "Shell(git:-* push *)",
+        "Shell(gh pr merge)",
+        "Shell(gh:pr review *--approve*)",
+        "Shell(gh:pr review * -a*)",
+        "Shell(gh:pr review -a*)",
+        "Shell(glab mr merge)",
+        "Shell(glab mr accept)",
+        "Shell(glab mr approve)",
+    ]
+    for verb in _KUBECTL_VERBS:
+        out += [f"Shell(kubectl {verb})", f"Shell(kubectl:-* {verb} *)"]
+    for verb in _HELM_VERBS:
+        out += [f"Shell(helm {verb})", f"Shell(helm:-* {verb} *)"]
+    return out
+
+
+def _cursor_mcp_deny() -> list[str]:
+    out = [f"Mcp(*:{glob})" for glob in _MR_TOOL_GLOBS]
+    for verb in _K8S_VERBS:
+        out += [f"Mcp(*{tok}*:*{verb}*)" for tok in _K8S_SERVER_TOKENS]
+        for tok in _K8S_TOOL_TOKENS:
+            out += [f"Mcp(*:*{tok}*{verb}*)", f"Mcp(*:*{verb}*{tok}*)"]
+    return out
+
+
+DEFAULT_CURSOR_DENY: list[str] = _dedupe([*_cursor_shell_deny(), *_cursor_mcp_deny()])

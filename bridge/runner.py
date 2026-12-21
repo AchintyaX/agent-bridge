@@ -1,0 +1,939 @@
+"""TaskService: the one core API. MCP server, CLI and dashboards are thin clients of it.
+
+Lifecycle: submit (M1) -> queued -> prepare (M2 worktree, M3/M13 sandbox + harness config)
+-> running (spawn wrapped CLI in its own process group; M5 via adapter.check_event; M7 timeout;
+M8 BLOCKED in CHANGELOG.md; M9 adapter.classify_exit) -> verifying (M11 rebase check, M10
+verification) -> merging (M12) -> succeeded; resume the worker once for a rebase retry; else
+needs_user/failed with ErrorInfo. Parallel tasks allowed (M4), no cap.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import signal
+import subprocess
+import time
+from collections.abc import Coroutine
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from bridge import gitflow, harness_config, paths, prompt, sandbox, verifier
+from bridge import store as store_mod
+from bridge.adapters import get_adapter
+from bridge.adapters.base import Adapter, LaunchSpec
+from bridge.config import Config
+from bridge.docswatch import DocsWatcher
+from bridge.models import DocsEntry, ErrorInfo, ErrorKind, Harness, Task, TaskSpec, TaskState
+from bridge.store import TaskStore
+
+log = logging.getLogger(__name__)
+
+_ACTIVE_STATES = (TaskState.QUEUED, TaskState.RUNNING, TaskState.VERIFYING, TaskState.MERGING)
+_STDERR_TAIL_BYTES = 8192
+_WORKTREE_MCP = ".cursor/mcp.json"  # W3 file Bridge writes into Cursor worktrees; never to be committed
+_STATUS_LINES_SHOWN = 20
+
+
+class SubmitError(Exception):
+    """Spec rejected (M1) or caller not allowed (M6). str(e) is shown to the caller."""
+
+
+@dataclass
+class _RunContext:
+    """Everything prepared once per task and reused for the first run and the resume.
+
+    The files under `runtime` (profile, Claude settings, Cursor config dir, git excludes) are
+    rewritten before every launch and before verification: see TaskService._write_runtime_files.
+    """
+
+    repo: Path
+    worktree: Path
+    docs_path: Path
+    runtime: Path
+    common_dir: Path
+    profile: Path
+    excludes_file: Path
+    excludes_text: str  # contents of excludes_file
+    env: dict[str, str]
+    prompt: str
+    model: str | None
+    settings_path: Path | None
+    cursor_dir: Path | None
+    adapter: Adapter
+    watcher: DocsWatcher
+    forbidden_paths: list[str] = field(default_factory=list)  # files Bridge wrote into the worktree
+    mcp_auth_linked: bool = False  # W4 link created for this worktree
+    stderr_tail: bytearray = field(default_factory=bytearray)
+    result_is_error: bool = False  # the last `result` event had is_error (per run)
+    result_error_text: str = ""  # its text
+    nothing_to_merge: bool = False  # check_rebased: the branch has no commits of its own
+
+
+class TaskService:
+    # Seconds; class attributes so tests can shorten them.
+    KILL_GRACE_S: float = 5.0  # SIGTERM -> SIGKILL
+    DOCS_POLL_S: float = 1.0  # M8 BLOCKED check interval
+    READER_DRAIN_S: float = 5.0  # wait for stdout/stderr EOF after the worker exits
+
+    def __init__(self, store: TaskStore, config: Config, *, adapters: dict | None = None) -> None:
+        """adapters: optional {Harness: Adapter} override (tests inject fakes)."""
+        self._store = store
+        self._config = config
+        self._adapters: dict[Harness, Adapter] = dict(adapters or {})
+        self._live: dict[str, Task] = {}  # tasks this process is driving (the object the runner mutates)
+        self._procs: dict[str, asyncio.subprocess.Process] = {}
+        self._runners: dict[str, asyncio.Task[None]] = {}
+        self._events: dict[str, asyncio.Event] = {}
+        self._wait_watchers: dict[str, DocsWatcher] = {}
+        self._run_watchers: dict[str, DocsWatcher] = {}
+        self._background: set[asyncio.Task[Any]] = set()
+        self._recover()
+
+    # ------------------------------------------------------------------ public API
+
+    def is_worker_token(self, token: str | None) -> bool:
+        """M6: True if token belongs to any task (a worker is calling)."""
+        if not token:
+            return False
+        return self._find_by_token(token) is not None
+
+    async def submit(self, spec: TaskSpec, *, caller_token: str | None = None) -> Task:
+        """Validate (M1), refuse worker callers (M6), persist, start in the background, return now."""
+        if self.is_worker_token(caller_token):
+            raise SubmitError("workers can't delegate: submit_task is refused for Bridge worker sessions")
+        problems = spec.validate()
+        if not problems:
+            try:
+                repo = await asyncio.to_thread(gitflow.repo_root, Path(spec.repo_path))
+            except gitflow.GitError as e:
+                problems.append(f"repo_path is not a git repo ({e})")
+            else:
+                for label, name in (("target_branch", spec.target_branch), ("base_branch", spec.base_branch)):
+                    if name and not await asyncio.to_thread(gitflow.branch_exists, repo, name):
+                        problems.append(f"{label} {name!r} does not exist in {repo} (no branch refs/heads/{name})")
+        if problems:
+            raise SubmitError("invalid task spec: " + "; ".join(problems))
+
+        task_id = store_mod.new_task_id()
+        task = Task(
+            id=task_id,
+            spec=spec,
+            worker_token=store_mod.new_worker_token(),
+            docs_path=spec.docs_path or str(paths.task_dir(task_id)),
+            branch=f"bridge/{task_id}",
+            base_ref=f"refs/bridge/base/{task_id}",
+        )
+        self._store.create(task)
+        self._live[task_id] = task
+        # Prime both watchers now, so entries already in a reused docs folder are neither
+        # reported as progress nor mistaken for a BLOCKED entry from this worker.
+        for watchers in (self._wait_watchers, self._run_watchers):
+            w = DocsWatcher(Path(task.docs_path))
+            w.poll()
+            watchers[task_id] = w
+        self._runners[task_id] = asyncio.create_task(self._run(task), name=f"bridge-task-{task_id}")
+        return task
+
+    async def wait(self, task_id: str, timeout_s: float) -> tuple[Task, list[DocsEntry]]:
+        """Block until the task is terminal or timeout_s passes (caller caps it at 50 s).
+        Returns the task and docs entries added since the previous wait() for this task."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, timeout_s)
+        task = self.get(task_id)
+        while not task.state.terminal:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            event = self._events.setdefault(task_id, asyncio.Event())
+            try:
+                await asyncio.wait_for(event.wait(), remaining)
+            except TimeoutError:
+                break
+            task = self.get(task_id)
+        watcher = self._wait_watchers.get(task_id)
+        if watcher is None and task.docs_path:
+            watcher = self._wait_watchers[task_id] = DocsWatcher(Path(task.docs_path))
+        entries = watcher.poll() if watcher else []
+        return self.get(task_id), entries
+
+    def get(self, task_id: str) -> Task:
+        task = self._live.get(task_id) or self._store.get(task_id)
+        if task is None:
+            raise KeyError(f"no task {task_id!r}")
+        return task
+
+    def list(self, state: TaskState | None = None) -> list[Task]:
+        return [self._live.get(t.id, t) for t in self._store.list(state)]
+
+    async def cancel(self, task_id: str) -> Task:
+        """Kill the worker's process group; state -> cancelled. Worktree and branch kept."""
+        task = self.get(task_id)
+        if task.state.terminal:
+            return task
+        self._finish(task, TaskState.CANCELLED, None)
+        await self._kill(task_id)
+        return task
+
+    def read_docs(self, task_id: str, file: str) -> str:
+        """file: "DECISIONS" | "CHANGELOG" (with or without .md)."""
+        name = file.strip().upper().removesuffix(".MD")
+        if name not in ("DECISIONS", "CHANGELOG"):
+            raise ValueError('file must be "DECISIONS" or "CHANGELOG"')
+        task = self.get(task_id)
+        try:
+            return (Path(task.docs_path) / f"{name}.md").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    async def report_issue(
+        self, worker_token: str, *, kind: str, message: str, user_action: str | None, blocking: bool
+    ) -> dict[str, Any]:
+        """Worker-only. blocking -> stop the worker, needs_user/worker_blocked. Else add a warning."""
+        task = self._find_by_token(worker_token) if worker_token else None
+        if task is None:
+            raise PermissionError("report_issue is only for Bridge workers (unknown task token)")
+        if task.state.terminal:
+            return {"ok": True, "task_id": task.id, "state": str(task.state), "message": "The task has already ended."}
+        if blocking:
+            error = ErrorInfo(
+                kind=ErrorKind.WORKER_BLOCKED,
+                message=message,
+                source="worker",
+                harness=task.spec.harness,
+                user_action=user_action,
+                detail=f"reported kind: {kind}" if kind else "",
+                retryable_after_user_action=True,
+            )
+            self._finish(task, TaskState.NEEDS_USER, error)
+            self._spawn(self._kill(task.id))
+            return {
+                "ok": True,
+                "task_id": task.id,
+                "state": str(task.state),
+                "message": "Bridge recorded the blocking issue and is stopping this task. Stop now.",
+            }
+        warning = f"[{kind}] {message}" if kind else message
+        if user_action:
+            warning += f" (user action: {user_action})"
+        task.warnings.append(warning)
+        self._save(task)
+        return {"ok": True, "task_id": task.id, "state": str(task.state), "message": "Warning recorded; carry on."}
+
+    async def shutdown(self) -> None:
+        """Stop all running workers (server exit)."""
+        for task in list(self._live.values()):
+            self._finish(
+                task,
+                TaskState.FAILED,
+                ErrorInfo(ErrorKind.CRASHED, "Bridge shut down while the task was running", harness=task.spec.harness),
+            )
+        await asyncio.gather(*(self._kill(tid) for tid in list(self._procs)), return_exceptions=True)
+        pending = [t for t in (*self._runners.values(), *self._background) if not t.done()]
+        for t in pending:
+            t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    # ------------------------------------------------------------------ state helpers
+
+    def _recover(self) -> None:
+        """Tasks left active by a previous Bridge process can't be resumed: stop a worker that is
+        still running (I-7: only if the stored pid is really that task's worker), mark them failed."""
+        for state in _ACTIVE_STATES:
+            for task in self._store.list(state):
+                if task.pid and _is_task_worker(task.pid, task):
+                    log.warning("task %s: stopping worker pid %s left by a previous Bridge process", task.id, task.pid)
+                    _terminate_group(task.pid, self.KILL_GRACE_S)
+                task.state = TaskState.FAILED
+                task.error = ErrorInfo(
+                    ErrorKind.CRASHED, "Bridge restarted while the task was running", harness=task.spec.harness
+                )
+                task.pid = None
+                self._release_cursor_auth(task)
+                self._store.update(task)
+
+    def _release_cursor_auth(self, task: Task) -> None:
+        """I-6: remove the worktree's Cursor MCP auth link (W4) once the task has ended, whatever
+        the end state. A failure becomes a warning on the task; the caller saves it."""
+        if task.spec.harness is not Harness.CURSOR or not task.worktree_path:
+            return
+        try:
+            harness_config.unlink_cursor_mcp_auth(worktree=Path(task.worktree_path))
+        except Exception as e:  # noqa: BLE001 - the task has ended; a leftover link is only a warning
+            task.warnings.append(f"removing the Cursor MCP auth link for the worktree failed: {e}")
+
+    def _find_by_token(self, token: str) -> Task | None:
+        for task in self._live.values():
+            if task.worker_token == token:
+                return task
+        found = self._store.find_by_worker_token(token)
+        return self._live.get(found.id, found) if found else None
+
+    def _save(self, task: Task) -> None:
+        self._store.update(task)
+        event = self._events.pop(task.id, None)
+        if event is not None:
+            event.set()
+
+    def _set_state(self, task: Task, state: TaskState) -> bool:
+        """Move a non-terminal task to `state`. False if it already ended (cancel, block, timeout)."""
+        if task.state.terminal:
+            return False
+        task.state = state
+        self._save(task)
+        return True
+
+    def _finish(self, task: Task, state: TaskState, error: ErrorInfo | None) -> bool:
+        if task.state.terminal:
+            return False
+        task.state = state
+        task.error = error
+        self._save(task)
+        return True
+
+    def _fail_with(self, task: Task, error: ErrorInfo) -> bool:
+        return self._finish(task, TaskState.NEEDS_USER if error.needs_user else TaskState.FAILED, error)
+
+    def _spawn(self, coro: Coroutine[Any, Any, Any]) -> None:
+        t = asyncio.create_task(coro)
+        self._background.add(t)
+        t.add_done_callback(self._background.discard)
+
+    def _adapter(self, harness: Harness) -> Adapter:
+        if harness not in self._adapters:
+            binary = self._config.claude_bin if harness is Harness.CLAUDE else self._config.cursor_bin
+            self._adapters[harness] = get_adapter(harness, binary=binary)
+        return self._adapters[harness]
+
+    async def _kill(self, task_id: str) -> None:
+        """SIGTERM the worker's process group, SIGKILL after KILL_GRACE_S."""
+        proc = self._procs.get(task_id)
+        if proc is None or proc.returncode is not None:
+            return
+        _killpg(proc.pid, signal.SIGTERM)
+        try:
+            await asyncio.wait_for(proc.wait(), self.KILL_GRACE_S)
+        except TimeoutError:
+            _killpg(proc.pid, signal.SIGKILL)
+            await proc.wait()
+
+    # ------------------------------------------------------------------ lifecycle
+
+    async def _run(self, task: Task) -> None:
+        try:
+            ctx = await self._prepare(task)
+            if ctx is None or task.state.terminal:
+                return
+            if not await self._run_worker(task, ctx, ctx.prompt, resume=None):
+                return
+            await self._verify_and_merge(task, ctx)
+        except asyncio.CancelledError:
+            await self._kill(task.id)
+            raise
+        except Exception as e:  # a bug or an unexpected git/IO error: never leave a task hanging
+            log.exception("task %s: unexpected error", task.id)
+            await self._kill(task.id)
+            self._finish(
+                task,
+                TaskState.FAILED,
+                ErrorInfo(ErrorKind.CRASHED, f"Bridge error while the task was {task.state}: {e}", detail=repr(e)),
+            )
+        finally:
+            self._procs.pop(task.id, None)
+            self._runners.pop(task.id, None)
+            self._run_watchers.pop(task.id, None)
+            if task.state.terminal:
+                self._release_cursor_auth(task)
+                self._save(task)
+                self._live.pop(task.id, None)
+
+    async def _prepare(self, task: Task) -> _RunContext | None:
+        """M2 worktree + docs dir; M3/M13 harness config and env. Failure -> setup_failed.
+
+        The sandbox profile, Claude settings, Cursor config dir and git excludes file are written
+        by _write_runtime_files before every launch, not here."""
+        spec = task.spec
+        try:
+            repo = await asyncio.to_thread(gitflow.repo_root, Path(spec.repo_path))
+            info = await asyncio.to_thread(
+                gitflow.prepare_worktree, repo, task.id, paths.worktrees_dir(), spec.base_branch
+            )
+        except gitflow.GitError as e:
+            self._finish(
+                task,
+                TaskState.FAILED,
+                ErrorInfo(ErrorKind.SETUP_FAILED, f"Could not create the worktree: {e}", detail=e.detail),
+            )
+            return None
+        task.worktree_path = str(info.path)
+        task.branch = info.branch
+        task.base_ref = info.base_ref
+        task.base_commit = info.base_commit
+        self._save(task)
+        if task.state.terminal:
+            return None
+
+        try:
+            docs = Path(task.docs_path)
+            docs.mkdir(parents=True, exist_ok=True)
+            runtime = paths.task_runtime_dir(task.id)
+            runtime.mkdir(parents=True, exist_ok=True)
+            cfg = self._config
+            settings_path: Path | None = None
+            cursor_dir: Path | None = None
+            forbidden: list[str] = []
+            linked = False
+            if spec.harness is Harness.CLAUDE:
+                settings_path = runtime / "claude-settings.json"
+            else:
+                cursor_dir = runtime / "cursor-config"
+                linked = harness_config.link_cursor_mcp_auth(source_repo=repo, worktree=info.path) is not None
+                if harness_config.write_cursor_worktree_mcp(info.path, cfg.cursor_worktree_mcp_servers):
+                    forbidden.append(_WORKTREE_MCP)
+            excludes_file = runtime / "git-excludes"
+            excludes_text = await asyncio.to_thread(gitflow.global_excludes_text)
+            if forbidden:
+                excludes_text = excludes_text.rstrip("\n") + "\n" if excludes_text.strip() else ""
+                excludes_text += "# Written by Bridge for this task; never commit it.\n"
+                excludes_text += "".join(f"/{f}\n" for f in forbidden)
+            common_dir = await asyncio.to_thread(gitflow.common_git_dir, repo)
+            env = sandbox.worker_env(
+                base_env=os.environ,
+                harness=spec.harness,
+                worker_token=task.worker_token,
+                cursor_config_dir=cursor_dir,
+                excludes_file=excludes_file,
+            )
+            instructions = await asyncio.to_thread(gitflow.uncommitted_instruction_text, repo)
+            worker_prompt = prompt.build_worker_prompt(task, instructions)
+            model = spec.model or (cfg.claude_model if spec.harness is Harness.CLAUDE else cfg.cursor_model)
+            adapter = self._adapter(spec.harness)
+        except Exception as e:  # noqa: BLE001 - any setup failure means: don't start the worker
+            self._setup_failed(task, e)
+            return None
+
+        watcher = self._run_watchers.get(task.id)
+        if watcher is None:
+            watcher = DocsWatcher(docs)
+            watcher.poll()
+        return _RunContext(
+            repo=repo,
+            worktree=info.path,
+            docs_path=docs,
+            runtime=runtime,
+            common_dir=common_dir,
+            profile=runtime / "profile.sb",
+            excludes_file=excludes_file,
+            excludes_text=excludes_text,
+            env=env,
+            prompt=worker_prompt,
+            model=model,
+            settings_path=settings_path,
+            cursor_dir=cursor_dir,
+            adapter=adapter,
+            watcher=watcher,
+            forbidden_paths=forbidden,
+            mcp_auth_linked=linked,
+        )
+
+    def _setup_failed(self, task: Task, e: Exception) -> None:
+        detail = getattr(e, "detail", "") or repr(e)
+        self._finish(
+            task,
+            TaskState.FAILED,
+            ErrorInfo(ErrorKind.SETUP_FAILED, f"Could not prepare the worker's sandbox and config: {e}", detail=detail),
+        )
+
+    def _write_runtime_files(self, task: Task, ctx: _RunContext) -> None:
+        """(Re)write every Bridge-generated file the worker or the verifier depends on: Claude's
+        --settings file or Cursor's config dir, the git excludes file and the sandbox profile.
+
+        Called before every launch (first run and resume) and before verification, so a worker
+        that got hold of one of them can't carry a change into the next sandboxed process (B-1).
+        The profile makes only Cursor's config dir worker-writable; the run dir itself and the
+        files below stay read-only, and are denied by literal path as well."""
+        cfg = self._config
+        if ctx.settings_path is not None:
+            harness_config.write_claude_settings(
+                ctx.settings_path, protection=cfg.prod_protection, hard_deny=cfg.claude_hard_deny
+            )
+        if ctx.cursor_dir is not None:
+            # A worker may have swapped its config dir for a link or a file: remove it without
+            # following links, so the rebuilt dir (and the profile) never point anywhere else.
+            if ctx.cursor_dir.is_symlink() or (ctx.cursor_dir.exists() and not ctx.cursor_dir.is_dir()):
+                ctx.cursor_dir.unlink()
+            harness_config.build_cursor_config_dir(ctx.cursor_dir, protection=cfg.prod_protection, deny=cfg.cursor_deny)
+        if ctx.excludes_file.is_symlink():
+            ctx.excludes_file.unlink()
+        ctx.excludes_file.write_text(ctx.excludes_text, encoding="utf-8")
+        log_file = paths.task_log_file(task.id)
+        protected = [
+            ctx.profile,
+            ctx.settings_path or ctx.runtime / "claude-settings.json",
+            ctx.excludes_file,
+            log_file,
+            log_file.with_name("worker.stderr.log"),
+        ]
+        profile_text = sandbox.build_profile(
+            worktree=ctx.worktree,
+            docs_path=ctx.docs_path,
+            repo_common_dir=ctx.common_dir,
+            task_id=task.id,
+            harness=task.spec.harness,
+            runtime_write_paths=[ctx.cursor_dir] if ctx.cursor_dir is not None else [],
+            protected_files=protected,
+            extra_write_paths=cfg.extra_write_paths,
+        )
+        if ctx.profile.is_symlink():
+            ctx.profile.unlink()
+        sandbox.write_profile(ctx.profile, profile_text)
+
+    async def _refresh_runtime_files(self, task: Task, ctx: _RunContext) -> bool:
+        """_write_runtime_files; False (task -> failed/setup_failed) if that fails."""
+        try:
+            await asyncio.to_thread(self._write_runtime_files, task, ctx)
+        except Exception as e:  # noqa: BLE001 - never launch with stale or missing sandbox files
+            self._setup_failed(task, e)
+            return False
+        return True
+
+    async def _run_worker(self, task: Task, ctx: _RunContext, worker_prompt: str, *, resume: str | None) -> bool:
+        """Run the worker once. True if it exited cleanly and the task is still going."""
+        if task.state.terminal or not await self._refresh_runtime_files(task, ctx):
+            return False
+        if not self._set_state(task, TaskState.RUNNING):
+            return False
+        launch = LaunchSpec(
+            prompt=worker_prompt,
+            worktree=ctx.worktree,
+            docs_path=ctx.docs_path,
+            model=ctx.model,
+            settings_path=ctx.settings_path,
+            resume_session=resume,
+        )
+        argv = sandbox.wrap_argv(ctx.adapter.build_argv(launch), ctx.profile)
+        log_file = paths.task_log_file(task.id)
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=str(ctx.worktree),
+                env=ctx.env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError as e:
+            self._finish(
+                task,
+                TaskState.FAILED,
+                ErrorInfo(ErrorKind.SETUP_FAILED, f"Could not start the worker: {e}", detail=repr(e)),
+            )
+            return False
+        self._procs[task.id] = proc
+        task.pid = proc.pid
+        self._save(task)
+        if task.state.terminal:  # cancelled while we were spawning
+            await self._kill(task.id)
+
+        ctx.stderr_tail.clear()
+        ctx.result_is_error = False
+        ctx.result_error_text = ""
+        saw_result = asyncio.Event()
+        assert proc.stdout is not None and proc.stderr is not None
+        stderr_log = log_file.with_name("worker.stderr.log")
+        readers = [
+            asyncio.create_task(self._read_stdout(task, ctx, proc.stdout, log_file, saw_result)),
+            asyncio.create_task(self._read_stderr(proc.stderr, ctx.stderr_tail, stderr_log)),
+        ]
+        docs_poller = asyncio.create_task(self._poll_docs(task, ctx))
+        timeout_s = task.spec.timeout_s or self._config.default_timeout_s
+        try:
+            await asyncio.wait_for(proc.wait(), timeout_s)
+        except TimeoutError:
+            self._finish(
+                task,
+                TaskState.FAILED,
+                ErrorInfo(
+                    ErrorKind.STALLED,
+                    f"The worker hit the {timeout_s}s time limit and was stopped",
+                    harness=task.spec.harness,
+                ),
+            )
+            await self._kill(task.id)
+        finally:
+            docs_poller.cancel()
+            _, pending = await asyncio.wait(readers, timeout=self.READER_DRAIN_S)
+            for r in pending:
+                r.cancel()
+            await asyncio.gather(docs_poller, *readers, return_exceptions=True)
+            task.pid = None
+            self._procs.pop(task.id, None)
+            self._check_cursor_auth_link(task, ctx)
+
+        # M8: the worker may write BLOCKED and exit before the next poll.
+        self._check_blocked(task, ctx)
+        if task.state.terminal:
+            self._save(task)
+            return False
+        stderr_tail = bytes(ctx.stderr_tail).decode("utf-8", errors="replace")
+        if ctx.result_error_text:
+            # Claude reports usage-limit / API errors as a result event, not on stderr (M9).
+            stderr_tail = f"{stderr_tail.rstrip()}\n{ctx.result_error_text}".lstrip()
+        returncode = proc.returncode if proc.returncode is not None else -1
+        error = ctx.adapter.classify_exit(
+            returncode, saw_result.is_set(), stderr_tail, result_is_error=ctx.result_is_error
+        )
+        if error is not None:
+            self._fail_with(task, error)
+            return False
+        self._save(task)
+        return True
+
+    def _check_cursor_auth_link(self, task: Task, ctx: _RunContext) -> None:
+        """I-6: after each Cursor run, warn if the worktree's MCP auth link (W4) no longer points
+        at the source repo's file (Cursor workers can write ~/.cursor)."""
+        if task.spec.harness is not Harness.CURSOR or not ctx.mcp_auth_linked:
+            return
+        try:
+            ok = harness_config.cursor_mcp_auth_link_ok(worktree=ctx.worktree)
+        except Exception as e:  # noqa: BLE001 - a failed check is reported, not fatal
+            ok, why = False, f" (check failed: {e})"
+        else:
+            why = ""
+        if not ok:
+            warning = (
+                "the worktree's Cursor MCP auth link (projects/<worktree>/mcp-auth.json under ~/.cursor) was "
+                f"changed during the run and no longer points at the source repo's file{why}; check ~/.cursor"
+            )
+            if warning not in task.warnings:
+                task.warnings.append(warning)
+            self._save(task)
+
+    async def _read_stdout(
+        self,
+        task: Task,
+        ctx: _RunContext,
+        stream: asyncio.StreamReader,
+        log_file: Path,
+        saw_result: asyncio.Event,
+    ) -> None:
+        buf = b""
+        with log_file.open("ab") as log_fh:
+            while True:
+                chunk = await stream.read(65536)
+                if chunk:
+                    buf += chunk
+                    *lines, buf = buf.split(b"\n")
+                elif buf:
+                    lines, buf = [buf], b""
+                else:
+                    break
+                for raw in lines:
+                    log_fh.write(raw + b"\n")
+                    self._handle_line(task, ctx, raw.decode("utf-8", errors="replace").rstrip("\r"), saw_result)
+                log_fh.flush()
+
+    def _handle_line(self, task: Task, ctx: _RunContext, line: str, saw_result: asyncio.Event) -> None:
+        if not line.strip() or task.state.terminal:
+            return
+        for event in ctx.adapter.parse_line(line):
+            if event.kind == "result":
+                saw_result.set()
+                ctx.result_is_error = bool(event.data.get("is_error"))  # the last result counts
+                ctx.result_error_text = str(event.data.get("text") or "") if ctx.result_is_error else ""
+            if event.kind in ("init", "result"):
+                session_id = event.data.get("session_id")
+                if session_id and session_id != task.session_id:
+                    task.session_id = str(session_id)
+                    self._save(task)
+            error = ctx.adapter.check_event(event)
+            if error is not None:
+                self._fail_with(task, error)
+                self._spawn(self._kill(task.id))
+                return
+
+    @staticmethod
+    async def _read_stderr(stream: asyncio.StreamReader, tail: bytearray, log_file: Path) -> None:
+        with log_file.open("ab") as log_fh:
+            while chunk := await stream.read(65536):
+                log_fh.write(chunk)
+                tail.extend(chunk)
+                if len(tail) > _STDERR_TAIL_BYTES:
+                    del tail[: len(tail) - _STDERR_TAIL_BYTES]
+
+    async def _poll_docs(self, task: Task, ctx: _RunContext) -> None:
+        while not task.state.terminal:
+            await asyncio.sleep(self.DOCS_POLL_S)
+            if self._check_blocked(task, ctx):
+                await self._kill(task.id)
+                return
+
+    def _check_blocked(self, task: Task, ctx: _RunContext) -> bool:
+        """M8. True if a new BLOCKED entry moved the task to needs_user."""
+        for entry in ctx.watcher.poll():
+            if entry.blocked:
+                return self._finish(
+                    task,
+                    TaskState.NEEDS_USER,
+                    ErrorInfo(
+                        ErrorKind.WORKER_BLOCKED,
+                        entry.title,
+                        source="worker",
+                        harness=task.spec.harness,
+                        user_action=(
+                            f"Fix what the worker reports as blocking (see {ctx.docs_path / 'CHANGELOG.md'}), "
+                            "then resubmit the task."
+                        ),
+                        detail=entry.body,
+                        retryable_after_user_action=True,
+                    ),
+                )
+        return False
+
+    async def _resume_for_rebase(self, task: Task, ctx: _RunContext, reason: str) -> bool:
+        """Resume the worker once to rebase again. False if not allowed or the run didn't end cleanly."""
+        if task.resumes > 0 or not task.session_id:
+            return False
+        task.resumes += 1
+        self._save(task)
+        return await self._run_worker(task, ctx, prompt.build_rebase_prompt(task, reason), resume=task.session_id)
+
+    def _merge_conflict(self, task: Task, reason: str) -> None:
+        target = task.spec.target_branch
+        self._finish(
+            task,
+            TaskState.NEEDS_USER,
+            ErrorInfo(
+                ErrorKind.MERGE_CONFLICT,
+                f"Could not merge {task.branch} into {target}: {reason}",
+                user_action=(
+                    f"Rebase branch {task.branch} (worktree {task.worktree_path}) onto {target} and merge it by "
+                    "hand, or resubmit the task."
+                ),
+                retryable_after_user_action=True,
+            ),
+        )
+
+    async def _uncommitted(self, ctx: _RunContext) -> list[str]:
+        """`git status --porcelain` lines of the worktree (with the worker's excludes file)."""
+        return await asyncio.to_thread(gitflow.uncommitted_changes, ctx.worktree, excludes_file=ctx.excludes_file)
+
+    async def _check_rebased(self, task: Task, ctx: _RunContext) -> tuple[bool, str]:
+        return await asyncio.to_thread(
+            gitflow.check_rebased,
+            ctx.repo,
+            task.id,
+            task.spec.target_branch,
+            forbidden_paths=ctx.forbidden_paths or None,
+        )
+
+    def _can_resume(self, task: Task) -> bool:
+        return task.resumes == 0 and bool(task.session_id)
+
+    async def _check_and_verify(self, task: Task, ctx: _RunContext, *, allow_resume: bool) -> bool:
+        """I-1 clean worktree, M11 rebase check, then M10 verification. True if the task may go on
+        to merging. Uses the single worker resume (if still unused and allow_resume) for whichever
+        check fails first."""
+        if not self._set_state(task, TaskState.VERIFYING):
+            return False
+        dirty = await self._uncommitted(ctx)
+        if dirty and allow_resume and self._can_resume(task):
+            if not await self._resume_for_rebase(task, ctx, _uncommitted_reason(dirty)):
+                return False
+            if not self._set_state(task, TaskState.VERIFYING):
+                return False
+            dirty = await self._uncommitted(ctx)
+        ok, msg = (False, "") if dirty else await self._check_rebased(task, ctx)
+        if not dirty and not ok and allow_resume and self._can_resume(task):
+            if not await self._resume_for_rebase(task, ctx, msg):
+                return False
+            if not self._set_state(task, TaskState.VERIFYING):
+                return False
+            dirty = await self._uncommitted(ctx)
+            if not dirty:
+                ok, msg = await self._check_rebased(task, ctx)
+        if dirty:
+            shown = dirty[:_STATUS_LINES_SHOWN] + (["..."] if len(dirty) > _STATUS_LINES_SHOWN else [])
+            self._finish(
+                task,
+                TaskState.FAILED,
+                ErrorInfo(
+                    ErrorKind.VERIFICATION_FAILED,
+                    f"The worker left uncommitted changes in the worktree ({len(dirty)} path(s)); "
+                    f"Bridge verifies only committed work. Worktree kept at {ctx.worktree}",
+                    harness=task.spec.harness,
+                    detail="git status --porcelain:\n" + "\n".join(shown),
+                ),
+            )
+            return False
+        if not ok:
+            self._merge_conflict(task, msg)
+            return False
+        ctx.nothing_to_merge = msg.startswith("nothing to merge")
+
+        # B-1: the verifier runs under the same profile; rewrite it (and the rest) first.
+        if not await self._refresh_runtime_files(task, ctx):
+            return False
+        passed, report = await verifier.run_verification(
+            task.spec.verification,
+            ctx.worktree,
+            timeout_s=self._config.verify_timeout_s,
+            env=ctx.env,
+            wrap=lambda argv: sandbox.wrap_argv(argv, ctx.profile),
+        )
+        task.verification_report = report
+        if task.state.terminal:
+            self._save(task)
+            return False
+        if not passed:
+            failed = [r for r in report if r["exit_code"] != 0 or r["timed_out"]]
+            first = failed[0] if failed else None
+            how = (
+                f"; first: `{first['command']}` "
+                + ("timed out" if first["timed_out"] else f"exited {first['exit_code']}")
+                if first
+                else ""
+            )
+            self._finish(
+                task,
+                TaskState.FAILED,
+                ErrorInfo(
+                    ErrorKind.VERIFICATION_FAILED,
+                    f"Verification failed: {len(failed)} of {len(report)} commands failed{how}",
+                    detail=first["output"] if first else "",
+                ),
+            )
+            return False
+        self._save(task)
+        return True
+
+    async def _verify_and_merge(self, task: Task, ctx: _RunContext) -> None:
+        if not await self._check_and_verify(task, ctx, allow_resume=True):
+            return
+        if not self._set_state(task, TaskState.MERGING):
+            return
+        if ctx.nothing_to_merge:
+            task.warnings.append("the worker made no commits; nothing was merged")
+            dirty = await self._uncommitted(ctx)
+            if dirty:  # e.g. files the verification left behind: never delete them
+                task.warnings.append(
+                    f"the worktree {ctx.worktree} has uncommitted files ({len(dirty)} path(s)), so Bridge kept it "
+                    f"and branch {task.branch}"
+                )
+                self._finish(task, TaskState.SUCCEEDED, None)
+                return
+            await self._cleanup_after_merge(task, ctx)
+            return
+        target = task.spec.target_branch
+        ok, msg = await asyncio.to_thread(gitflow.merge, ctx.repo, task.id, target)
+        if not ok and self._can_resume(task):
+            if not await self._resume_for_rebase(task, ctx, msg):
+                return
+            if not await self._check_and_verify(task, ctx, allow_resume=False):
+                return
+            if not self._set_state(task, TaskState.MERGING):
+                return
+            ok, msg = await asyncio.to_thread(gitflow.merge, ctx.repo, task.id, target)
+        if not ok:
+            self._merge_conflict(task, msg)
+            return
+
+        task.merged_commit = msg
+        await self._cleanup_after_merge(task, ctx)
+
+    async def _cleanup_after_merge(self, task: Task, ctx: _RunContext) -> None:
+        """Delete the worktree and branch. The Cursor MCP auth link goes in _run's finally (I-6)."""
+        try:
+            await asyncio.to_thread(gitflow.cleanup, ctx.repo, task.id, ctx.worktree, delete_branch=True)
+        except Exception as e:  # noqa: BLE001 - merged already; a leftover worktree is not a task failure
+            task.warnings.append(f"merged, but cleaning up the worktree failed: {e}")
+        self._finish(task, TaskState.SUCCEEDED, None)
+
+
+def _uncommitted_reason(dirty: list[str]) -> str:
+    shown = "\n".join(f"    {line}" for line in dirty[:_STATUS_LINES_SHOWN])
+    more = f"\n    ... and {len(dirty) - _STATUS_LINES_SHOWN} more" if len(dirty) > _STATUS_LINES_SHOWN else ""
+    return (
+        "your worktree has uncommitted changes, and Bridge verifies and merges only committed work. "
+        f"`git status --porcelain` shows:\n\n{shown}{more}\n\n"
+        "Commit your remaining work on the current branch (or delete files that don't belong in the change), "
+        "then rebase as below. Don't commit files Bridge wrote for you, such as `.cursor/mcp.json`."
+    )
+
+
+def _is_task_worker(pid: int, task: Task) -> bool:
+    """I-7: True if `pid` is alive and its command line names this task's runtime dir or worktree.
+
+    sandbox-exec exec()s the CLI, so the worker's command line is the CLI's own (claude ...
+    --settings <run dir>/claude-settings.json, agent ... --workspace <worktree>), or starts with
+    `sandbox-exec -f <run dir>/profile.sb` if it hasn't exec'd yet. A recycled pid that belongs to
+    something else matches neither and is left alone."""
+    try:
+        os.kill(pid, 0)
+    except OSError:  # gone, or not ours to signal
+        return False
+    try:
+        out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    command = out.stdout.strip()
+    if out.returncode != 0 or not command:
+        return False
+    runtime = paths.task_runtime_dir(task.id)
+    markers = {str(runtime), os.path.realpath(runtime)}
+    if task.worktree_path:
+        markers |= {task.worktree_path, os.path.realpath(task.worktree_path)}
+    return any(m and m in command for m in markers)
+
+
+def _terminate_group(pid: int, grace_s: float) -> None:
+    """SIGTERM the process group led by `pid` (the worker was started with start_new_session),
+    SIGKILL after grace_s. Falls back to the single process if it doesn't lead a group."""
+    try:
+        group = os.getpgid(pid) == pid
+    except (ProcessLookupError, PermissionError):
+        return
+
+    def send(sig: int) -> None:
+        try:
+            (os.killpg if group else os.kill)(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    send(signal.SIGTERM)
+    deadline = time.monotonic() + grace_s
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        time.sleep(0.05)
+    send(signal.SIGKILL)
+
+
+def _killpg(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def needs_user_sentence(task: Task) -> str:
+    """The plain sentence that opens every needs_user result, e.g.
+    "Task t-42 needs the user: Cursor CLI is not logged in. Tell the user to run `agent login`, then resubmit."
+    """
+    err = task.error
+    message = (err.message if err and err.message else f"the task is {task.state}").strip().rstrip(".")
+    if err and err.user_action:
+        return f"Task {task.id} needs the user: {message}. Tell the user: {err.user_action.strip()}"
+    return (
+        f"Task {task.id} needs the user: {message}. Tell the user what happened and ask them to fix it; "
+        "don't retry the task yourself."
+    )
+
+
+__all__ = ["ErrorKind", "SubmitError", "TaskService", "needs_user_sentence"]

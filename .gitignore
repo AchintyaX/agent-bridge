@@ -1,0 +1,11 @@
+# Private research: names internal systems. Never commit (decided 2026-12-21).
+spec-docs.md
+
+# Python / uv
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+
+# mkdocs build output
+site/

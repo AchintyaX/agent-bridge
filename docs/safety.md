@@ -1,0 +1,94 @@
+# Safety & sandbox
+
+Workers run unattended with full tool autonomy, so Bridge's safety comes from a hard write boundary, a short list of actions blocked by default, and a few rules every launch follows. This page says what each layer covers and, just as important, what it doesn't.
+
+!!! warning "v0.1"
+    These protections are new. Until you've watched a few runs, don't delegate tasks that change production systems or push code, and don't treat the default protection as your only safeguard.
+
+## The write boundary: `sandbox-exec`
+
+Every worker, without exception, is started as `sandbox-exec -f <task profile> <cli> -p …`. The macOS kernel enforces the profile on the CLI **and on every process it starts** (shells, test runners, MCP servers it launches).
+
+The profile lets the worker **read anything and use the network**, but **write only to**:
+
+- its worktree, `~/.bridge/worktrees/<task-id>`;
+- its docs folder (default `~/.bridge/tasks/<task-id>/`);
+- the git files a commit needs: the task's own admin folder `<repo>/.git/worktrees/<task-id>`, the shared `<repo>/.git/objects`, and **only its own branch's ref and reflog** (`bridge/<task-id>`). Trying to move `main` or any other branch fails with `cannot lock ref`;
+- the per-user temp and cache folders, and `/dev`;
+- `~/Library/Keychains`, so the CLIs can refresh their logins;
+- `~/.cache/uv` and `~/.npm`, so `uv`- and `npx`-based MCP servers can start;
+- any paths you list in `extra_write_paths` in `~/.bridge/config.toml`;
+- the CLI's own state:
+    - **Claude Code**: `~/.claude`, `~/.claude.json` (and its temporary siblings), and Claude Code's own temp folders under `/private/tmp`;
+    - **Cursor**: `~/.cursor` and the task's Bridge-owned `CURSOR_CONFIG_DIR`.
+
+!!! warning "Your agent settings are writable"
+    Because `~/.claude` is writable for Claude Code workers (and `~/.cursor` for Cursor workers), a worker **could change your own settings, hooks, skills or MCP configuration, and the change would persist** after the task ends and apply to your interactive sessions. The CLIs need these folders to run, so they can't be locked yet. If you're unsure about a task, look over recent changes in those folders afterwards.
+
+What a worker **can't** write: its own sandbox profile and Claude Code settings file. Bridge keeps those outside every writable path and regenerates them before every launch, including resumes, so a worker can't loosen the rules for its next run. The worktree's own `.claude/` and `.cursor/` folders are write-locked too (except the few state folders the CLIs write at runtime, such as hook state and plans), so a worker can't loosen its own project-level agent settings. Workers also run with `gc.auto=0`, so git never repacks the shared object store.
+
+Bridge relies on this wrapper rather than the CLIs' own sandbox options: in testing, a CLI's built-in sandbox flag didn't stop a headless session from writing outside its workspace, and Claude Code's built-in sandbox setting covers only its Bash tool.
+
+!!! note "What the boundary doesn't cover"
+    - **Reads are open.** A worker can read any file your user can, including secrets in your home folder and the MCP configs that hold the Bridge token.
+    - **Network is open.** A worker can call any service your machine can reach. That includes `git push`: the sandbox doesn't stop it, only the prod protection below does.
+    - **MCP tools act with your credentials.** A worker keeps your MCP servers and their logins, and what those servers do happens outside your machine, beyond any local sandbox. That's what the default protection below is for.
+    - **Keychain is writable**, so token refresh works. A worker can change keychain items, though it can't read secrets it couldn't already read.
+
+## Full tool autonomy
+
+Workers don't stop to ask for approval, and Bridge doesn't curate per-task tool lists.
+
+- **Claude Code** runs with `--permission-mode auto --permission-prompts none`: a classifier reviews each action and blocks risky ones. Bridge never uses `bypassPermissions`. If the session doesn't actually start in auto mode (for example an admin setting turned it off), Bridge stops it and the task ends as `needs_user` / `permission_mode_unavailable`.
+- **Cursor** runs with `--auto-review`, plus a Bridge-owned, per-task `CURSOR_CONFIG_DIR`: a copy of your CLI config with `approvalMode: "allowlist"`, linked to the rest of `~/.cursor` so your MCP servers, logins and hooks keep working. Without its own config folder, your personal approval mode could silently override `--auto-review`.
+
+## Default prod protection
+
+Every launch carries a default deny list, in two layers for Claude Code:
+
+- **Claude Code**: deterministic `permissions.deny` rules (`git push`, merging or approving pull / merge requests, mutating `kubectl` / `helm` commands), which block a matching tool call before the classifier is even asked, **plus** `autoMode.hard_deny` rules for the classifier, which also catch the same actions phrased differently (MCP tools, scripts, aliases). Both are passed through `--settings`, and hard-deny rules hold even when the task text asks for the action.
+- **Cursor**: `permissions.deny` patterns in the per-task config copy: prod-mutating MCP tools, PR / MR merge and approve tools, `git push`, and `Shell(...)` rules for mutating `kubectl` / `helm` commands.
+
+If the protection can't be applied, the worker isn't started and the task fails.
+
+!!! note "Limits of name-based rules"
+    - Deny rules match a **tool's name** (or a shell command's text). A tool whose action is an *argument*, such as a generic "run this API request" or "execute command" MCP tool, can't be matched by name, so the deny list can't stop it; only Claude's classifier rules might.
+    - Cursor's rules can't look at tool arguments, so they block every mutating Kubernetes / Helm MCP tool, not just production ones.
+    - `git push` is not stopped by the sandbox (the network is open). Only these rules stand in its way.
+
+The patterns are generic. Check them against the tool names of the MCP servers you actually use, and extend them in `~/.bridge/config.toml` (`claude_hard_deny`, `cursor_deny`).
+
+### The one opt-out
+
+```toml
+# ~/.bridge/config.toml
+prod_protection = false
+```
+
+This config flag is the **only** way to turn the protection off. Task text can't, because task text is written by the delegating agent, not by you.
+
+## What workers can call
+
+Each worker gets a per-task `BRIDGE_TASK_TOKEN`, sent to Bridge in its MCP headers (`X-Bridge-Task`). When a call carries a worker token, Bridge allows only:
+
+- `report_issue`, to flag a problem;
+- `get_task`, `wait_task` and `read_task_docs` **for that worker's own task**.
+
+Everything else is refused: `submit_task` (so delegation is at most one level deep: no worker can spawn workers), `cancel_task`, `list_tasks`, and reads of any other task.
+
+!!! note "A cooperative guard, not a security boundary"
+    This guard stops a worker from delegating or touching other tasks *through its own MCP connection*. It doesn't stop a determined worker: reads are open, so a worker can read the MCP config files that contain the Bridge bearer token and call Bridge directly as you, without a worker token. That's acceptable for a single-user tool running on your own machine, where every worker already acts with your user's permissions; the guard is there to keep well-behaved agents from recursing or interfering by accident.
+
+## Commits and attribution
+
+- Workers commit with **your repo's git identity** and **no AI attribution trailer**. Bridge turns attribution off in both CLIs' settings (Claude Code `--settings` `attribution`, Cursor `attributeCommitsToAgent` / `attributePRsToAgent` set to `false`), because a rule in the repo isn't enough: the Cursor CLI adds its trailer below the model.
+- Workers commit only on their own branch and never push. Bridge merges only after its own verification passes, fast-forward only, and **never pushes**.
+- If your repo's root `CLAUDE.md` / `AGENTS.md` isn't committed, it won't be in the worktree, so Bridge adds its text to the worker's prompt. It doesn't copy the file into the worktree, where it could get committed.
+
+## Billing
+
+Bridge removes `ANTHROPIC_API_KEY` from worker environments, so Claude Code workers use your Claude plan instead of switching to API billing. Workers share your plan's usage limits with your interactive sessions; running many in parallel uses them up quickly.
+
+## The server
+
+The Bridge server binds to loopback only: `bridge serve` refuses to start if `host` in `~/.bridge/config.toml` is anything other than `127.0.0.1`, `::1` or `localhost`. It requires the bearer token from `~/.bridge/token` on every request. A missing or wrong token gets a `401` with a JSON body saying to re-run `bridge setup`; Bridge doesn't use OAuth, so it sends no `WWW-Authenticate` challenge that could send a client looking for a login page. The server also checks the `Origin` header, so a web page in your browser can't drive it.

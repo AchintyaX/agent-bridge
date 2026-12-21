@@ -1,0 +1,412 @@
+"""`bridge setup` / `bridge uninstall`. Idempotent; never clobbers user config.
+
+setup: ~/.bridge (config.toml, token, tasks/, worktrees/, run/) -> launchd agent (restarted only
+when the plist changed or the service isn't loaded, so running tasks survive a re-run) -> Claude MCP
+entry (claude mcp add --scope user ...) -> Cursor ~/.cursor/mcp.json entry (backup, merge, url
+only) -> skill bundle into ~/.claude/skills -> doctor. See spec "Installation".
+
+All subprocesses go through ``doctor._run`` and executable lookups through ``doctor._which``;
+all home-directory paths derive from ``Path.home()`` / ``paths.bridge_home()``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import secrets
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import bridge
+from bridge import config, doctor, paths
+from bridge.doctor import LAUNCHD_LABEL, SKILL_VERSION_FILE
+
+# Literal placeholders: each CLI expands these itself when it connects, per process.
+CLAUDE_TASK_HEADER = "X-Bridge-Task: ${BRIDGE_TASK_TOKEN:-}"
+CURSOR_TASK_HEADER_VALUE = "${env:BRIDGE_TASK_TOKEN}"
+_DEFAULT_PATH = ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+_sleep = time.sleep  # tests replace
+
+
+class _Steps:
+    """Prints one line per step and remembers whether any failed."""
+
+    def __init__(self) -> None:
+        self.failed = False
+
+    def ok(self, msg: str) -> None:
+        print(f"✅ {msg}")
+
+    def skip(self, msg: str) -> None:
+        print(f"⏭️  {msg}")
+
+    def fail(self, msg: str) -> None:
+        self.failed = True
+        print(f"❌ {msg}")
+
+
+# --- helpers -----------------------------------------------------------------------------------
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Create ``path`` with mode 0600 (fails if it exists)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    tmp.write_text(text)
+    if path.exists():
+        shutil.copymode(path, tmp)
+    os.replace(tmp, path)
+
+
+def _backup(path: Path) -> Path:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = path.with_name(f"{path.name}.bak-{stamp}")
+    n = 1
+    while dest.exists():
+        dest = path.with_name(f"{path.name}.bak-{stamp}-{n}")
+        n += 1
+    shutil.copy2(path, dest)
+    return dest
+
+
+def _gui_domain() -> str:
+    return f"gui/{os.getuid()}"
+
+
+def bridge_executable() -> str:
+    found = doctor._which("bridge")
+    return found if found else str(Path(sys.argv[0]).resolve())
+
+
+def launchd_plist_dict(cfg: config.Config) -> dict[str, Any]:
+    exe = bridge_executable()
+    logs = paths.bridge_home() / "logs"
+    path_dirs: list[str] = [str(Path(exe).parent)]
+    for tool in (cfg.claude_bin, cfg.cursor_bin, "git"):
+        found = doctor._which(tool)
+        if found:
+            path_dirs.append(str(Path(found).parent))
+    path_dirs += _DEFAULT_PATH
+    env_path = ":".join(dict.fromkeys(path_dirs))  # de-dup, keep order
+    return {
+        "Label": LAUNCHD_LABEL,
+        "ProgramArguments": [exe, "serve"],
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "StandardOutPath": str(logs / "server.out.log"),
+        "StandardErrorPath": str(logs / "server.err.log"),
+        "EnvironmentVariables": {"PATH": env_path, "BRIDGE_HOME": str(paths.bridge_home())},
+    }
+
+
+def claude_mcp_add_argv(claude: str, url: str, token: str) -> list[str]:
+    return [
+        claude, "mcp", "add", "--scope", "user", "--transport", "http", "bridge", url,
+        "-H", f"Authorization: Bearer {token}",
+        "-H", CLAUDE_TASK_HEADER,
+    ]  # fmt: skip
+
+
+def cursor_entry(url: str, token: str) -> dict[str, Any]:
+    # No "type" key: Cursor infers Streamable HTTP from "url".
+    return {
+        "url": url,
+        "headers": {"Authorization": f"Bearer {token}", "X-Bridge-Task": CURSOR_TASK_HEADER_VALUE},
+    }
+
+
+def _load_mcp_json(path: Path) -> dict[str, Any]:
+    """Parsed mcp.json, or {} if missing. Raises ValueError if it isn't a JSON object."""
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text() or "{}")
+    if not isinstance(data, dict):
+        raise ValueError("top level is not a JSON object")
+    servers = data.get("mcpServers")
+    if servers is not None and not isinstance(servers, dict):
+        raise ValueError('"mcpServers" is not an object')
+    return data
+
+
+# --- setup steps -------------------------------------------------------------------------------
+
+
+def _step_home(s: _Steps) -> str | None:
+    """Create ~/.bridge; return the token (None on failure)."""
+    home = paths.bridge_home()
+    try:
+        for d in (home, paths.tasks_dir(), paths.worktrees_dir(), paths.run_dir(), home / "logs"):
+            d.mkdir(parents=True, exist_ok=True)
+        os.chmod(home, 0o700)
+        cfg_file = paths.config_file()
+        if cfg_file.exists():
+            s.skip(f"{cfg_file} exists (kept)")
+        else:
+            cfg_file.write_text(config.default_config_toml())
+            s.ok(f"wrote {cfg_file}")
+        tok_file = paths.token_file()
+        if tok_file.exists():
+            token = tok_file.read_text().strip()
+            if not token:
+                s.fail(f"{tok_file} is empty; delete it and re-run `bridge setup`")
+                return None
+            s.skip(f"{tok_file} exists (kept)")
+        else:
+            token = secrets.token_urlsafe(32)
+            _write_private(tok_file, token + "\n")
+            s.ok(f"wrote {tok_file} (0600)")
+    except OSError as e:
+        s.fail(f"could not create {home}: {e}")
+        return None
+    return token
+
+
+def _step_launchd(s: _Steps, cfg: config.Config, start_service: bool) -> None:
+    """Write the launchd agent; (re)start the server only if its plist changed or it isn't loaded.
+
+    A restart kills the running server and with it every running task, so re-running
+    `bridge setup` with nothing changed leaves the server alone.
+    """
+    plist = doctor.launchd_plist()
+    content = plistlib.dumps(launchd_plist_dict(cfg))
+    try:
+        changed = not plist.is_file() or plist.read_bytes() != content
+        if changed:
+            plist.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(plist, content.decode())
+    except OSError as e:
+        s.fail(f"could not write {plist}: {e}")
+        return
+    if changed:
+        s.ok(f"wrote launchd agent {plist}")
+    else:
+        s.skip(f"launchd agent {plist} unchanged")
+    if not start_service:
+        s.skip("server not started (--no-start)")
+        return
+    domain = _gui_domain()
+    service = f"{domain}/{LAUNCHD_LABEL}"
+    loaded = doctor._run(["launchctl", "print", service]).returncode == 0
+    if loaded and not changed:
+        s.skip(f"server already running ({LAUNCHD_LABEL}), left running")
+        return
+    if loaded:
+        doctor._run(["launchctl", "bootout", service])
+    cp = doctor._run(["launchctl", "bootstrap", domain, str(plist)])
+    if cp.returncode != 0:
+        _sleep(1.0)  # bootout can still be finishing ("Bootstrap failed: 5")
+        cp = doctor._run(["launchctl", "bootstrap", domain, str(plist)])
+    if cp.returncode == 0:
+        s.ok(f"{'restarted' if loaded else 'started'} server ({LAUNCHD_LABEL})")
+    else:
+        s.fail(f"launchctl bootstrap failed: {(cp.stderr or cp.stdout).strip()}")
+
+
+def _step_claude(s: _Steps, cfg: config.Config, token: str) -> None:
+    claude = doctor._which(cfg.claude_bin)
+    if not claude:
+        s.skip(f"Claude Code: `{cfg.claude_bin}` not installed, MCP entry not added")
+        return
+    doctor._run([claude, "mcp", "remove", "--scope", "user", "bridge"])  # absent is fine
+    cp = doctor._run(claude_mcp_add_argv(claude, doctor.mcp_url(cfg), token))
+    if cp.returncode == 0:
+        s.ok("Claude Code: added `bridge` MCP server (user scope)")
+    else:
+        s.fail(f"Claude Code: `claude mcp add` failed: {(cp.stderr or cp.stdout).strip()}")
+
+
+def _step_cursor(s: _Steps, cfg: config.Config, token: str) -> None:
+    if not doctor.cursor_dir().exists() and not doctor._which(cfg.cursor_bin):
+        s.skip("Cursor: not installed, MCP entry not added")
+        return
+    f = doctor.cursor_mcp_file()
+    try:
+        data = _load_mcp_json(f)
+    except (OSError, ValueError) as e:
+        s.fail(f"Cursor: {f} is not valid JSON ({e}); fix it and re-run `bridge setup`")
+        return
+    entry = cursor_entry(doctor.mcp_url(cfg), token)
+    servers = data.setdefault("mcpServers", {})
+    if servers.get("bridge") == entry:
+        s.skip(f"Cursor: `bridge` already in {f}")
+        return
+    try:
+        if f.exists():
+            backup = _backup(f)
+            print(f"     backup: {backup}")
+        else:
+            f.parent.mkdir(parents=True, exist_ok=True)
+        servers["bridge"] = entry
+        _atomic_write(f, json.dumps(data, indent=2) + "\n")
+    except OSError as e:
+        s.fail(f"Cursor: could not write {f}: {e}")
+        return
+    s.ok(f"Cursor: added `bridge` to {f}")
+
+
+def _step_skills(s: _Steps) -> None:
+    bundle = doctor.bundled_skills()
+    dest_root = doctor.claude_skills_dir()
+    names = {p.name for p in bundle}
+    try:
+        dest_root.mkdir(parents=True, exist_ok=True)
+        # Drop Bridge-owned skills the current bundle no longer ships.
+        for old in _installed_bridge_skills(dest_root):
+            if old.name not in names:
+                shutil.rmtree(old)
+        for src in bundle:
+            dest = dest_root / src.name
+            _remove_path(dest)
+            shutil.copytree(src, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            (dest / SKILL_VERSION_FILE).write_text(bridge.__version__ + "\n")
+    except OSError as e:
+        s.fail(f"skills: could not install into {dest_root}: {e}")
+        return
+    if bundle:
+        s.ok(f"skills: {', '.join(sorted(names))} -> {dest_root}")
+    else:
+        s.skip("skills: none bundled in this package")
+
+
+def _installed_bridge_skills(root: Path) -> list[Path]:
+    if not root.is_dir():
+        return []
+    return sorted(
+        p
+        for p in root.glob("bridge-*")
+        if p.is_dir() and not p.is_symlink() and (p / SKILL_VERSION_FILE).is_file()
+    )
+
+
+def _remove_path(p: Path) -> None:
+    if p.is_symlink() or p.is_file():
+        p.unlink()
+    elif p.is_dir():
+        shutil.rmtree(p)
+
+
+def setup(*, start_service: bool = True) -> int:
+    s = _Steps()
+    token = _step_home(s)
+    if token is None:
+        return 1
+    try:
+        cfg = config.load_config()
+    except Exception as e:  # noqa: BLE001 - a broken config.toml stops setup with a clear line
+        s.fail(f"could not read {paths.config_file()}: {e}")
+        return 1
+    _step_launchd(s, cfg, start_service)
+    _step_claude(s, cfg, token)
+    _step_cursor(s, cfg, token)
+    _step_skills(s)
+
+    print("\nbridge doctor:")
+    checks = doctor.run_checks()
+    doctor.print_checks(checks)
+    failing = doctor.failed(checks)
+    if not start_service:
+        failing = [c for c in failing if c.name != "Server"]
+    return 1 if s.failed or failing else 0
+
+
+# --- uninstall ---------------------------------------------------------------------------------
+
+
+def _safe_to_purge(home: Path) -> str | None:
+    """Return a reason to refuse deleting ``home``, or None if it's safe."""
+    resolved = home.resolve()
+    user_home = Path.home().resolve()
+    if resolved == Path("/"):
+        return "it is /"
+    if resolved == user_home:
+        return "it is your home folder"
+    if not resolved.is_relative_to(user_home):
+        return f"it is outside {user_home}"
+    return None
+
+
+def uninstall(*, purge: bool = False) -> int:
+    s = _Steps()
+
+    plist = doctor.launchd_plist()
+    doctor._run(["launchctl", "bootout", f"{_gui_domain()}/{LAUNCHD_LABEL}"])  # not loaded is fine
+    if plist.exists():
+        try:
+            plist.unlink()
+            s.ok(f"stopped server, removed {plist}")
+        except OSError as e:
+            s.fail(f"could not remove {plist}: {e}")
+    else:
+        s.skip("launchd agent not installed")
+
+    try:
+        cfg = config.load_config()
+    except Exception:  # noqa: BLE001 - uninstall must work even with a broken config
+        cfg = config.Config()
+
+    claude = doctor._which(cfg.claude_bin)
+    if not claude:
+        s.skip("Claude Code: not installed")
+    else:
+        cp = doctor._run([claude, "mcp", "remove", "--scope", "user", "bridge"])
+        if cp.returncode == 0:
+            s.ok("Claude Code: removed `bridge` MCP server")
+        else:
+            s.skip("Claude Code: no `bridge` MCP server")
+
+    f = doctor.cursor_mcp_file()
+    try:
+        data = _load_mcp_json(f)
+    except (OSError, ValueError) as e:
+        s.fail(f"Cursor: {f} is not valid JSON ({e}); remove the `bridge` entry by hand")
+    else:
+        servers = data.get("mcpServers") or {}
+        if "bridge" in servers:
+            try:
+                backup = _backup(f)
+                print(f"     backup: {backup}")
+                del servers["bridge"]
+                _atomic_write(f, json.dumps(data, indent=2) + "\n")
+                s.ok(f"Cursor: removed `bridge` from {f}")
+            except OSError as e:
+                s.fail(f"Cursor: could not write {f}: {e}")
+        else:
+            s.skip("Cursor: no `bridge` MCP server")
+
+    removed = []
+    for skill in _installed_bridge_skills(doctor.claude_skills_dir()):
+        try:
+            shutil.rmtree(skill)
+            removed.append(skill.name)
+        except OSError as e:
+            s.fail(f"skills: could not remove {skill}: {e}")
+    if removed:
+        s.ok(f"skills: removed {', '.join(removed)}")
+    else:
+        s.skip("skills: none installed")
+
+    home = paths.bridge_home()
+    if not purge:
+        s.skip(f"kept {home} (tasks, config, token); use --purge to delete it")
+    elif (reason := _safe_to_purge(home)) is not None:
+        s.fail(f"refusing to delete {home}: {reason}")
+    elif home.exists():
+        try:
+            shutil.rmtree(home)
+            s.ok(f"deleted {home}")
+        except OSError as e:
+            s.fail(f"could not delete {home}: {e}")
+    else:
+        s.skip(f"{home} does not exist")
+
+    return 1 if s.failed else 0

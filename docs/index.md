@@ -1,0 +1,53 @@
+# agent-bridge
+
+**Let Claude Code and Cursor hand work to each other, and get it back verified and merged.**
+
+agent-bridge (command: `bridge`) is a small local server. One coding agent, the **caller**, submits a task. Bridge starts a headless session of the other agent, the **worker**, in its own git worktree, wrapped in a macOS `sandbox-exec` profile that limits where it can write. It follows the worker's progress through the notes the worker writes, runs your verification commands itself, and fast-forward merges the result into your branch. It never pushes.
+
+!!! warning "Early software: v0.1, macOS only"
+    agent-bridge is at v0.1. The sandbox relies on macOS `sandbox-exec`, so macOS is the only supported platform for now. Expect rough edges, and read [Safety & sandbox](safety.md) before you delegate anything that touches shared systems.
+
+## Why
+
+You're in Claude Code and want Cursor to take a side task, or the other way round, without babysitting a second window. Doing it by hand means copy-pasting context, watching the other agent, checking its work, and merging it. Bridge does that loop for you:
+
+- **Native delegation.** Both CLIs talk to Bridge over MCP. You just say *"delegate this to Cursor: …"*.
+- **Isolated.** Each task gets its own git worktree and branch, so parallel tasks don't collide with you or each other.
+- **Contained.** Every worker runs inside a `sandbox-exec` profile: it can read anything, but in your repo it can write only its worktree, its notes folder and its own git branch. (It can also write a few places the CLIs need, such as their own settings folders; see [Safety](safety.md).)
+- **Verified.** A worker saying "done" isn't success. Bridge runs the task's verification commands on its own and merges only if they all pass.
+- **Honest about blockers.** If a person has to act (log in, wait out a usage limit, resolve a conflict), the task ends as `needs_user` with the exact fix, and your agent relays it to you.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    subgraph You
+        C["Caller<br/>Claude Code or Cursor"]
+    end
+    subgraph B["Bridge server (127.0.0.1)"]
+        S[Task store]
+        R[Runner + adapters]
+        D[Docs watcher]
+        V[Verifier]
+        M[Merger]
+    end
+    subgraph W["sandbox-exec"]
+        X["Worker<br/>claude -p / cursor agent -p<br/>in ~/.bridge/worktrees/&lt;id&gt;"]
+    end
+    C -- "MCP: submit_task, wait_task" --> S
+    S --> R --> X
+    X -- "DECISIONS.md, CHANGELOG.md" --> D
+    X -- "commits on bridge/&lt;id&gt;" --> V
+    V -- "all commands exit 0" --> M
+    M -- "git merge --ff-only" --> T[(your target branch)]
+    D -- "progress" --> C
+```
+
+## Where next
+
+- [Installation](installation.md): two commands.
+- [Concepts](concepts.md): architecture, task states and the git flow.
+- [Task spec](task-spec.md): the fields a task carries, with examples.
+- [Skills](skills.md): what `bridge setup` teaches your agents.
+- [Safety & sandbox](safety.md): what workers can and can't do.
+- [Troubleshooting](troubleshooting.md): every error kind and its fix.

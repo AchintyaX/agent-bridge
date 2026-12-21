@@ -1,0 +1,50 @@
+[project]
+name = "agent-bridge"
+version = "0.1.0"
+description = "Let coding agents (Claude Code, Cursor) delegate tasks to each other's headless CLIs, sandboxed and verified."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.3.0",
+    "uvicorn>=0.30",
+    "starlette>=0.40",
+]
+
+[project.scripts]
+bridge = "bridge.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/AchintyaX/agent-bridge"
+Documentation = "https://achintyax.github.io/agent-bridge/"
+
+[tool.uv]
+package = true
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["bridge"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4",
+    "pytest-asyncio>=0.24",
+]
+docs = [
+    "mkdocs-material>=9.7.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "I", "UP"]

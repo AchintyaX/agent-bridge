@@ -1,0 +1,495 @@
+"""MCP over Streamable HTTP on 127.0.0.1 (plus a tiny JSON API for dashboards).
+
+Auth: `Authorization: Bearer <~/.bridge/token>` required on every request; `Origin` checked
+(DNS rebinding). A bad token gets a JSON 401 without an OAuth-style `WWW-Authenticate` header.
+`X-Bridge-Task: <worker token>` identifies a worker (M6): workers may call report_issue and read
+their own task (get_task, wait_task, read_task_docs); everything else is refused.
+Tools: submit_task, wait_task (timeout capped at 50 s), get_task, list_tasks, cancel_task,
+read_task_docs, report_issue (workers only). needs_user results open with needs_user_sentence().
+The server binds to loopback only (serve() refuses any other host).
+
+One endpoint (`/mcp`) serves both protocol generations: the stateless 2026-07-28 protocol
+(Claude Code) and the 2025-11-25 initialize handshake (Cursor CLI). The `mcp` SDK routes on the
+`MCP-Protocol-Version` header, so nothing here depends on either generation.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
+
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import BaseRoute, Route
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from bridge import __version__, paths
+from bridge.config import Config
+from bridge.models import Task, TaskSpec, TaskState
+from bridge.runner import SubmitError, TaskService, needs_user_sentence
+
+WAIT_DEFAULT_S = 45.0
+WAIT_CAP_S = 50.0  # must stay well inside the Cursor CLI's hard 60 s per-call limit
+WORKER_HEADER = "x-bridge-task"
+PROTECTED_PREFIXES = ("/mcp", "/api")
+LOCAL_ORIGIN_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+UNAUTHORIZED_BODY = {
+    "error": "invalid Bridge token — re-run `bridge setup`",
+    "detail": "Bridge expects `Authorization: Bearer <token>` with the token in ~/.bridge/token. "
+    "`bridge setup` writes it into the Claude Code and Cursor MCP entries. Bridge does not use OAuth.",
+}
+
+INSTRUCTIONS = (
+    "Bridge delegates a coding task to another coding agent (Claude Code or Cursor) running "
+    "headless in its own git worktree, then verifies the result itself and fast-forward merges "
+    "it into the target branch. Flow: submit_task -> call wait_task in a loop until the state "
+    "is terminal (succeeded, failed, cancelled, needs_user). If a result starts with "
+    "'Task ... needs the user', relay that sentence to the user and do not retry on your own."
+)
+
+# ---------------------------------------------------------------- caller identity
+
+
+def _is_placeholder(value: str) -> bool:
+    """An unexpanded `${...}` header template (the human caller's MCP config)."""
+    return value.startswith("${") and value.endswith("}")
+
+
+def worker_token_from_headers(headers: Mapping[str, str] | None) -> str | None:
+    """The worker token in `X-Bridge-Task`, or None for a human caller.
+
+    Empty values, `human`, and unexpanded templates (`${BRIDGE_TASK_TOKEN}`,
+    `${env:BRIDGE_TASK_TOKEN}`, `${BRIDGE_TASK_TOKEN:-}`) all mean a person is calling.
+    """
+    if not headers:
+        return None
+    raw = headers.get(WORKER_HEADER)
+    if raw is None:
+        raw = next((v for k, v in headers.items() if k.lower() == WORKER_HEADER), None)
+    value = (raw or "").strip()
+    if not value or value.lower() == "human" or _is_placeholder(value):
+        return None
+    return value
+
+
+def _caller_token(ctx: Context) -> str | None:
+    try:
+        headers = ctx.headers
+    except ValueError:  # no active request (never happens over HTTP)
+        return None
+    return worker_token_from_headers(headers)
+
+
+WORKER_REFUSED = (
+    "Bridge worker sessions may only call report_issue and read their own task "
+    "(get_task, wait_task, read_task_docs)."
+)
+
+
+def _worker(service: TaskService, ctx: Context) -> str | None:
+    """The caller's worker token if it belongs to a Bridge task, else None (a person is calling)."""
+    caller = _caller_token(ctx)
+    return caller if caller is not None and service.is_worker_token(caller) else None
+
+
+def _refuse_worker(service: TaskService, ctx: Context, tool_name: str) -> None:
+    if _worker(service, ctx) is not None:
+        raise ToolError(f"{tool_name} is refused for workers. {WORKER_REFUSED}")
+
+
+def _check_own_task(service: TaskService, ctx: Context, task_id: str) -> None:
+    """M6: a worker may read only its own task; humans may read any."""
+    worker = _worker(service, ctx)
+    if worker is None:
+        return
+    try:
+        own = hmac.compare_digest(service.get(task_id).worker_token.encode(), worker.encode())
+    except KeyError:
+        own = False
+    if not own:  # same answer for "other task" and "no such task"
+        raise ToolError(f"Task {task_id} is not yours. {WORKER_REFUSED}")
+
+
+# ---------------------------------------------------------------- HTTP guard
+
+
+def _is_local_origin(origin: str) -> bool:
+    try:
+        parts = urlsplit(origin)
+        port = parts.port  # raises ValueError on a malformed port
+    except ValueError:
+        return False
+    if parts.scheme != "http" or parts.path not in ("", "/") or parts.query or parts.username:
+        return False
+    host = (parts.hostname or "").lower()
+    host = f"[{host}]" if ":" in host else host
+    return host in LOCAL_ORIGIN_HOSTS and (port is None or port > 0)
+
+
+def _bearer_ok(header: str | None, token: str) -> bool:
+    if not header:
+        return False
+    scheme, _, value = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return False
+    return hmac.compare_digest(value.strip().encode(), token.encode())
+
+
+class AuthMiddleware:
+    """Origin check (403) then bearer token check (401) on /mcp and /api. /health is open."""
+
+    def __init__(self, app: ASGIApp, *, token: str) -> None:
+        if not token:
+            raise ValueError("token must not be empty")
+        self.app = app
+        self.token = token
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith(PROTECTED_PREFIXES):
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        origin = request.headers.get("origin")
+        if origin is not None and not _is_local_origin(origin):
+            await JSONResponse({"error": "origin not allowed"}, status_code=403)(scope, receive, send)
+            return
+        if not _bearer_ok(request.headers.get("authorization"), self.token):
+            # No WWW-Authenticate header: some MCP clients treat `Bearer` there as a cue to start
+            # OAuth discovery, which Bridge doesn't support. The body says what to do instead.
+            await JSONResponse(UNAUTHORIZED_BODY, status_code=401)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+# ---------------------------------------------------------------- result helpers
+
+
+def _scrub(obj: Any, secret: str | None) -> Any:
+    """Drop `worker_token` keys and any occurrence of the caller's own token."""
+    if isinstance(obj, dict):
+        return {k: _scrub(v, secret) for k, v in obj.items() if k != "worker_token"}
+    if isinstance(obj, list | tuple):
+        return [_scrub(v, secret) for v in obj]
+    if secret and isinstance(obj, str) and secret in obj:
+        return obj.replace(secret, "***")
+    return obj
+
+
+def _dump(obj: Any, secret: str | None = None) -> str:
+    return json.dumps(_scrub(obj, secret), indent=2, default=str)
+
+
+def _task_text(task: Task, extra: dict[str, Any] | None = None, secret: str | None = None) -> str:
+    """JSON of the task; a needs_user task opens with the sentence to relay to the user."""
+    body = _dump({**task.to_dict(), **(extra or {})}, secret)
+    if task.state == TaskState.NEEDS_USER:
+        return f"{needs_user_sentence(task)}\n\n{body}"
+    return body
+
+
+def _poll_hint(task: Task) -> dict[str, str]:
+    if task.state.terminal:
+        return {}
+    return {
+        "next": f"Task is {task.state}. Call wait_task(task_id={task.id!r}) again to keep "
+        "waiting; each call blocks for at most 50 seconds."
+    }
+
+
+async def _guard[T](call: Awaitable[T] | Callable[[], T], task_id: str | None = None) -> T:
+    """Run a service call and turn expected failures into tool errors the model can read."""
+    try:
+        return await call if isinstance(call, Awaitable) else call()
+    except SubmitError as e:
+        raise ToolError(str(e)) from e
+    except KeyError as e:
+        raise ToolError(f"Unknown task: {task_id}" if task_id else f"Not found: {e}") from e
+    except (ValueError, LookupError, FileNotFoundError) as e:
+        raise ToolError(str(e)) from e
+
+
+# ---------------------------------------------------------------- tools
+
+
+def _build_mcp(service: TaskService) -> MCPServer:
+    mcp = MCPServer(
+        name="bridge",
+        title="Bridge",
+        instructions=INSTRUCTIONS,
+        version=__version__,
+        log_level=None,
+    )
+    tool = mcp.tool  # all tools return plain text (JSON); no output schema
+
+    @tool(
+        structured_output=False,
+        description=(
+            "Delegate a coding task to another coding agent (Claude Code or Cursor) running "
+            "headless. Bridge creates a git worktree of repo_path on branch bridge/<task_id>, "
+            "starts from where the user left off (current branch plus uncommitted files) unless "
+            "base_branch is given, lets the worker commit there, runs your verification commands "
+            "itself, and fast-forward merges into target_branch on success. Returns immediately "
+            "with a task_id: then call wait_task(task_id) in a loop until the state is terminal. "
+            "Write a self-contained description: the worker has no access to this conversation."
+        ),
+    )
+    async def submit_task(
+        harness: Annotated[
+            Literal["claude-code", "cursor"], Field(description="Which coding agent does the work.")
+        ],
+        description: Annotated[str, Field(description="What to do, with all needed context.")],
+        success_criteria: Annotated[
+            list[str], Field(description="Checkable outcomes that define 'done'.")
+        ],
+        verification: Annotated[
+            list[str],
+            Field(description="Shell commands run in the worktree after the worker stops; all must exit 0."),
+        ],
+        repo_path: Annotated[str, Field(description="Absolute path of the git repo to work on.")],
+        ctx: Context,
+        base_branch: Annotated[
+            str | None,
+            Field(description="Start from this branch's tip instead of the user's current working state."),
+        ] = None,
+        target_branch: Annotated[
+            str, Field(description="Branch to merge into when the task succeeds.")
+        ] = "main",
+        docs_path: Annotated[
+            str | None,
+            Field(description="Absolute folder for the worker's DECISIONS.md / CHANGELOG.md (default: Bridge's)."),
+        ] = None,
+        model: Annotated[
+            str | None, Field(description="Model passed to the worker CLI; omit for its default.")
+        ] = None,
+        timeout_s: Annotated[
+            int | None, Field(description="Wall-clock limit for the worker in seconds (default 30 min).")
+        ] = None,
+    ) -> str:
+        caller = _caller_token(ctx)
+        raw: dict[str, Any] = {
+            "harness": harness,
+            "description": description,
+            "success_criteria": success_criteria,
+            "verification": verification,
+            "repo_path": repo_path,
+            "base_branch": base_branch,
+            "target_branch": target_branch,
+            "docs_path": docs_path,
+            "model": model,
+            "timeout_s": timeout_s,
+        }
+        try:
+            spec = TaskSpec.from_dict(raw)
+        except (KeyError, ValueError, TypeError) as e:
+            raise ToolError(f"Invalid task spec: {e}") from e
+        task = await _guard(service.submit(spec, caller_token=caller))
+        if task.state == TaskState.NEEDS_USER:  # preflight found something only the user can fix
+            return _task_text(task, {"task_id": task.id}, caller)
+        result = {
+            "task_id": task.id,
+            "state": str(task.state),
+            "next": f"Call wait_task(task_id={task.id!r}) repeatedly until the state is terminal "
+            "(succeeded, failed, cancelled or needs_user).",
+        }
+        return _dump(result, caller)
+
+    @tool(
+        structured_output=False,
+        description=(
+            "Wait for a delegated task to change: blocks until the task reaches a terminal state "
+            "or timeout_s passes (default 45, capped at 50 seconds), then returns its state and "
+            "the DECISIONS/CHANGELOG entries the worker added since your previous wait_task call. "
+            "Call it in a loop until the state is succeeded, failed, cancelled or needs_user. "
+            "For needs_user, relay the opening sentence to the user and do not resubmit by yourself."
+        ),
+    )
+    async def wait_task(
+        task_id: Annotated[str, Field(description="The id submit_task returned.")],
+        ctx: Context,
+        timeout_s: Annotated[
+            float, Field(description="Max seconds to block (server caps this at 50).")
+        ] = WAIT_DEFAULT_S,
+    ) -> str:
+        _check_own_task(service, ctx, task_id)
+        timeout = min(max(float(timeout_s), 0.0), WAIT_CAP_S)
+        task, entries = await _guard(service.wait(task_id, timeout), task_id)
+        extra = {"new_docs_entries": [e.to_dict() for e in entries], **_poll_hint(task)}
+        return _task_text(task, extra, _caller_token(ctx))
+
+    @tool(
+        structured_output=False,
+        description=(
+            "Get a delegated task's full current state without blocking: spec, state, branch, "
+            "error (if any), warnings and Bridge's verification report."
+        ),
+    )
+    async def get_task(
+        task_id: Annotated[str, Field(description="The task id.")], ctx: Context
+    ) -> str:
+        _check_own_task(service, ctx, task_id)
+        task = await _guard(lambda: service.get(task_id), task_id)
+        return _task_text(task, None, _caller_token(ctx))
+
+    @tool(
+        structured_output=False,
+        description="List delegated tasks, newest first, optionally only those in one state.",
+    )
+    async def list_tasks(
+        ctx: Context,
+        state: Annotated[
+            Literal[
+                "queued", "running", "verifying", "merging",
+                "succeeded", "failed", "cancelled", "needs_user",
+            ]
+            | None,
+            Field(description="Only tasks in this state."),
+        ] = None,
+    ) -> str:
+        _refuse_worker(service, ctx, "list_tasks")
+        wanted = TaskState(state) if state else None
+        tasks = await _guard(lambda: service.list(wanted))
+        summaries = [
+            {
+                "id": t.id,
+                "state": str(t.state),
+                "harness": str(t.spec.harness),
+                "description": t.spec.description[:200],
+                "repo_path": t.spec.repo_path,
+                "branch": t.branch,
+                "updated_at": t.updated_at,
+                "error": t.error.to_dict() if t.error else None,
+            }
+            for t in tasks
+        ]
+        return _dump({"tasks": summaries}, _caller_token(ctx))
+
+    @tool(
+        structured_output=False,
+        description=(
+            "Cancel a delegated task: stops the worker's whole process group and marks the task "
+            "cancelled. The worktree and branch are kept for inspection. Returns the final state."
+        ),
+    )
+    async def cancel_task(
+        task_id: Annotated[str, Field(description="The task id.")], ctx: Context
+    ) -> str:
+        _refuse_worker(service, ctx, "cancel_task")
+        task = await _guard(service.cancel(task_id), task_id)
+        return _task_text(task, None, _caller_token(ctx))
+
+    @tool(
+        structured_output=False,
+        description=(
+            "Read the Markdown the worker wrote for a task: DECISIONS (key choices and why) or "
+            "CHANGELOG (milestones, verification results, BLOCKED entries)."
+        ),
+    )
+    async def read_task_docs(
+        task_id: Annotated[str, Field(description="The task id.")],
+        file: Annotated[str, Field(description="DECISIONS or CHANGELOG.")],
+        ctx: Context,
+    ) -> str:
+        name = file.strip().upper().removesuffix(".MD")
+        if name not in ("DECISIONS", "CHANGELOG"):
+            raise ToolError("file must be DECISIONS or CHANGELOG")
+        _check_own_task(service, ctx, task_id)
+        text = await _guard(lambda: service.read_docs(task_id, name), task_id)
+        caller = _caller_token(ctx)
+        return text.replace(caller, "***") if caller else text
+
+    @tool(
+        structured_output=False,
+        description=(
+            "WORKERS ONLY (sessions Bridge started; humans and their agents get an error). Report "
+            "a problem to the person who delegated your task. blocking=true: something only the "
+            "user can fix stops you (a login, missing access, a contradiction in the spec); Bridge "
+            "stops this session and marks the task needs_user, so give the exact user_action. "
+            "blocking=false: record a warning and carry on. Suggested kinds: harness_auth, "
+            "mcp_auth, access, spec_conflict, quota, other."
+        ),
+    )
+    async def report_issue(
+        kind: Annotated[str, Field(description="Short category, e.g. mcp_auth or spec_conflict.")],
+        message: Annotated[str, Field(description="One or two sentences: what is wrong.")],
+        blocking: Annotated[bool, Field(description="True if you cannot continue without the user.")],
+        ctx: Context,
+        user_action: Annotated[
+            str | None, Field(description="The exact thing the user must do, e.g. a command to run.")
+        ] = None,
+    ) -> str:
+        caller = _caller_token(ctx)
+        if caller is None or not service.is_worker_token(caller):
+            raise ToolError(
+                "report_issue is only for worker sessions started by Bridge (valid X-Bridge-Task "
+                "header required). If you are the delegating agent, tell the user directly."
+            )
+        ack = await _guard(
+            service.report_issue(
+                caller, kind=kind, message=message, user_action=user_action, blocking=blocking
+            )
+        )
+        return _dump(ack, caller)
+
+    return mcp
+
+
+# ---------------------------------------------------------------- app + serve
+
+
+def build_app(service: TaskService, *, token: str):
+    """Return the ASGI app (MCP endpoint at /mcp, health at /health)."""
+    mcp = _build_mcp(service)
+    # The SDK adds its own Host/Origin (DNS rebinding) check for a 127.0.0.1 host.
+    mcp_app = mcp.streamable_http_app(streamable_http_path="/mcp", host="127.0.0.1")
+
+    async def health(_: Request) -> JSONResponse:
+        return JSONResponse({"ok": True, "version": __version__})
+
+    @asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        async with mcp.session_manager.run():
+            try:
+                yield
+            finally:
+                await service.shutdown()
+
+    routes: list[BaseRoute] = [Route("/health", health, methods=["GET"]), *mcp_app.routes]
+    app = Starlette(routes=routes, lifespan=lifespan)
+    app.add_middleware(AuthMiddleware, token=token)
+    return app
+
+
+def check_loopback_host(host: str) -> None:
+    """Refuse to bind anywhere but loopback: the bearer token is the only auth, and it isn't
+    meant to cross a network."""
+    normalized = host.strip().lower().removeprefix("[").removesuffix("]")
+    if normalized not in LOOPBACK_HOSTS:
+        raise SystemExit(
+            f"Refusing to serve on host {host!r}: Bridge binds to loopback only "
+            "(127.0.0.1, ::1 or localhost). Fix `host` in ~/.bridge/config.toml."
+        )
+
+
+def serve(config: Config) -> None:
+    """Load token + store, build TaskService and the app, run uvicorn on config.host:config.port."""
+    check_loopback_host(config.host)
+    import uvicorn
+
+    from bridge.store import TaskStore
+
+    token_path = paths.token_file()
+    token = token_path.read_text().strip() if token_path.is_file() else ""
+    if not token:
+        raise SystemExit(f"No Bridge token found at {token_path}. Run `bridge setup` first.")
+    service = TaskService(TaskStore(paths.db_file()), config)
+    app = build_app(service, token=token)
+    uvicorn.run(app, host=config.host, port=config.port, log_level="info")
