@@ -1,7 +1,7 @@
 [project]
 name = "agent-bridge"
 version = "0.1.0"
-description = "Let coding agents (Claude Code, Cursor) delegate tasks to each other's headless CLIs, sandboxed and verified."
+description = "Let coding agents (Claude Code, Cursor, Pi) delegate tasks to each other's headless CLIs, sandboxed and verified."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"

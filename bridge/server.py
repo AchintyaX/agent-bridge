@@ -49,11 +49,11 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 UNAUTHORIZED_BODY = {
     "error": "invalid Bridge token — re-run `bridge setup`",
     "detail": "Bridge expects `Authorization: Bearer <token>` with the token in ~/.bridge/token. "
-    "`bridge setup` writes it into the Claude Code and Cursor MCP entries. Bridge does not use OAuth.",
+    "`bridge setup` writes it into the Claude Code, Cursor and Pi MCP entries. Bridge does not use OAuth.",
 }
 
 INSTRUCTIONS = (
-    "Bridge delegates a coding task to another coding agent (Claude Code or Cursor) running "
+    "Bridge delegates a coding task to another coding agent (Claude Code, Cursor or Pi) running "
     "headless in its own git worktree, then verifies the result itself and fast-forward merges "
     "it into the target branch. Flow: submit_task -> call wait_task in a loop until the state "
     "is terminal (succeeded, failed, cancelled, needs_user). If a result starts with "
@@ -238,7 +238,7 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
     @tool(
         structured_output=False,
         description=(
-            "Delegate a coding task to another coding agent (Claude Code or Cursor) running "
+            "Delegate a coding task to another coding agent (Claude Code, Cursor or Pi) running "
             "headless. Bridge creates a git worktree of repo_path on branch bridge/<task_id>, "
             "starts from where the user left off (current branch plus uncommitted files) unless "
             "base_branch is given, lets the worker commit there, runs your verification commands "
