@@ -1,9 +1,14 @@
-"""`bridge` command: setup, doctor, uninstall, serve, status, version."""
+"""`bridge` command: setup, doctor, uninstall, serve, status, tui, open, version."""
 
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 import time
+import urllib.error
+import urllib.request
+import webbrowser
 from collections.abc import Sequence
 
 import bridge
@@ -24,6 +29,10 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("serve", help="run the server in the foreground (launchd runs this)")
     st = sub.add_parser("status", help="list tasks")
     st.add_argument("--all", action="store_true", help="include finished tasks")
+    tp = sub.add_parser("tui", help="open the terminal dashboard (needs the server running)")
+    tp.add_argument("--all", action="store_true", help="include finished tasks")
+    op = sub.add_parser("open", help="open the web dashboard in your browser, signed in")
+    op.add_argument("task_id", nargs="?", help="go straight to this task")
     sub.add_parser("version", help="print the version")
     return p
 
@@ -67,6 +76,78 @@ def _status(show_all: bool) -> int:
     return 0
 
 
+def local_opener() -> urllib.request.OpenerDirector:
+    """urllib opener for the local Bridge server that ignores HTTP(S)_PROXY and system proxies, so
+    the bearer token never goes to a proxy."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _local_api() -> tuple[str, str | None]:
+    """(base URL of the local server from the config, bridge token or None)."""
+    from bridge import config, paths
+
+    cfg = config.load_config()
+    host = cfg.host.strip().removeprefix("[").removesuffix("]")
+    base_url = f"http://[{host}]:{cfg.port}" if ":" in host else f"http://{host}:{cfg.port}"
+    token_path = paths.token_file()
+    token = token_path.read_text().strip() if token_path.is_file() else ""
+    return base_url, token or None
+
+
+_NO_TOKEN = "No Bridge token found. Run `bridge setup` first."
+
+
+def _tui(show_all: bool) -> int:
+    try:
+        from bridge.tui import run
+    except ImportError as e:
+        print(
+            f"The terminal dashboard isn't available ({e}). Reinstall agent-bridge with its dependencies "
+            "(it needs the `textual` package), or use `bridge open` for the web dashboard.",
+            file=sys.stderr,
+        )
+        return 1
+    base_url, token = _local_api()
+    if token is None:
+        print(_NO_TOKEN, file=sys.stderr)
+        return 1
+    return run(base_url=base_url, token=token, show_all=show_all)
+
+
+def _open(task_id: str | None) -> int:
+    """Ask the server for a one-time sign-in link and open it in the browser."""
+    from urllib.parse import quote
+
+    base_url, token = _local_api()
+    if token is None:
+        print(_NO_TOKEN, file=sys.stderr)
+        return 1
+    request = urllib.request.Request(
+        f"{base_url}/api/ui-session", data=b"", method="POST", headers={"Authorization": f"Bearer {token}"}
+    )
+    try:
+        with local_opener().open(request, timeout=10) as response:
+            body = json.loads(response.read())
+    except urllib.error.HTTPError as e:
+        hint = " The token in ~/.bridge/token doesn't match the server's; restart it." if e.code == 401 else ""
+        print(f"Bridge server at {base_url} refused the sign-in request (HTTP {e.code}).{hint}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as e:
+        print(
+            f"Can't reach the Bridge server at {base_url} ({getattr(e, 'reason', e)}). Is it running? "
+            "Run `bridge doctor` to check.",
+            file=sys.stderr,
+        )
+        return 1
+    url = str(body["login_url"])
+    if task_id:
+        url += f"#/tasks/{quote(task_id, safe='')}"
+    print(url)
+    print("This sign-in link works once, within 60 seconds.")
+    webbrowser.open(url)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     try:
@@ -94,6 +175,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         case "status":
             return _status(args.all)
+        case "tui":
+            return _tui(args.all)
+        case "open":
+            return _open(args.task_id)
         case "version":
             print(f"agent-bridge {bridge.__version__}")
             return 0

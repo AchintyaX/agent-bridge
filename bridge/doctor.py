@@ -59,8 +59,10 @@ def _which(name: str) -> str | None:
 def _http_get(url: str, headers: dict[str, str], timeout: float = 3.0) -> int:
     """Return the HTTP status code; raises OSError if nothing answers."""
     req = urllib.request.Request(url, headers=headers)
+    # No proxies: the request carries the bridge token and must go straight to the local server.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (localhost only)
+        with opener.open(req, timeout=timeout) as resp:  # noqa: S310 (localhost only)
             return int(resp.status)
     except urllib.error.HTTPError as e:
         return int(e.code)

@@ -30,6 +30,26 @@ bridge setup
 <div markdown>**Verified**<p>Bridge runs your checks before it merges.</p></div>
 </div>
 
+## Watch every task
+
+Follow each delegated task live from your terminal or your browser: its state, the worker's notes, what needs you, and what it's doing right now. See [Dashboards](dashboards.md).
+
+=== "Web: `bridge open`"
+
+    ![Web dashboard in light mode: the task list with queued, running, needs-you, succeeded and failed tasks, and a running task's progress timeline and spec](assets/screenshots/gui-light.jpg){ loading=lazy }
+
+=== "Web, dark mode"
+
+    ![Web dashboard in dark mode showing a task that needs you, with the action to take and a copy button](assets/screenshots/gui-dark.jpg){ loading=lazy }
+
+=== "Terminal: `bridge tui`"
+
+    ![Terminal dashboard listing tasks with coloured states, harness, title, repo, age and latest note](assets/screenshots/tui-tasks.svg){ loading=lazy }
+
+=== "Terminal: task detail"
+
+    ![Terminal dashboard detail view with a running task's spec, progress notes and live worker activity](assets/screenshots/tui-detail.svg){ loading=lazy }
+
 ## What it is
 
 agent-bridge (command: `bridge`) is a small local server. One coding agent, the **caller**, submits a task. Bridge starts a headless session of the other agent, the **worker**, in its own git worktree, wrapped in a macOS `sandbox-exec` profile that limits where it can write. It follows the worker's progress through the notes the worker writes, runs your verification commands itself, and fast-forward merges the result into your branch. It never pushes.

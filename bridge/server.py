@@ -1,7 +1,8 @@
-"""MCP over Streamable HTTP on 127.0.0.1 (plus a tiny JSON API for dashboards).
+"""MCP over Streamable HTTP on 127.0.0.1, plus the dashboards' HTTP API and web GUI (bridge.api).
 
-Auth: `Authorization: Bearer <~/.bridge/token>` required on every request; `Origin` checked
+Auth on /mcp: `Authorization: Bearer <~/.bridge/token>` required on every request; `Origin` checked
 (DNS rebinding). A bad token gets a JSON 401 without an OAuth-style `WWW-Authenticate` header.
+/api/* and /ui/* have their own guard (bridge.api.DashboardGuard).
 `X-Bridge-Task: <worker token>` identifies a worker (M6): workers may call report_issue and read
 their own task (get_task, wait_task, read_task_docs); everything else is refused.
 Tools: submit_task, wait_task (timeout capped at 50 s), get_task, list_tasks, cancel_task,
@@ -19,9 +20,11 @@ import hmac
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
+from types import FrameType
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
+import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
@@ -38,8 +41,9 @@ from bridge.runner import SubmitError, TaskService, needs_user_sentence
 
 WAIT_DEFAULT_S = 45.0
 WAIT_CAP_S = 50.0  # must stay well inside the Cursor CLI's hard 60 s per-call limit
+SHUTDOWN_GRACE_S = 5  # serve(): uvicorn cancels requests still open this long after an exit signal
 WORKER_HEADER = "x-bridge-task"
-PROTECTED_PREFIXES = ("/mcp", "/api")
+PROTECTED_PREFIXES = ("/mcp",)  # /api/* and /ui/* are guarded by bridge.api.DashboardGuard
 LOCAL_ORIGIN_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 UNAUTHORIZED_BODY = {
@@ -145,7 +149,8 @@ def _bearer_ok(header: str | None, token: str) -> bool:
 
 
 class AuthMiddleware:
-    """Origin check (403) then bearer token check (401) on /mcp and /api. /health is open."""
+    """Origin check (403) then bearer token check (401) on /mcp. Never accepts a session cookie.
+    /health is open; /api/* and /ui/* go through bridge.api.DashboardGuard instead."""
 
     def __init__(self, app: ASGIApp, *, token: str) -> None:
         if not token:
@@ -220,7 +225,7 @@ async def _guard[T](call: Awaitable[T] | Callable[[], T], task_id: str | None = 
 # ---------------------------------------------------------------- tools
 
 
-def _build_mcp(service: TaskService) -> MCPServer:
+def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
     mcp = MCPServer(
         name="bridge",
         title="Bridge",
@@ -292,11 +297,13 @@ def _build_mcp(service: TaskService) -> MCPServer:
         except (KeyError, ValueError, TypeError) as e:
             raise ToolError(f"Invalid task spec: {e}") from e
         task = await _guard(service.submit(spec, caller_token=caller))
+        dashboard_url = f"{dashboard_base}/ui/#/tasks/{task.id}"
         if task.state == TaskState.NEEDS_USER:  # preflight found something only the user can fix
-            return _task_text(task, {"task_id": task.id}, caller)
+            return _task_text(task, {"task_id": task.id, "dashboard_url": dashboard_url}, caller)
         result = {
             "task_id": task.id,
             "state": str(task.state),
+            "dashboard_url": dashboard_url,
             "next": f"Call wait_task(task_id={task.id!r}) repeatedly until the state is terminal "
             "(succeeded, failed, cancelled or needs_user).",
         }
@@ -445,9 +452,15 @@ def _build_mcp(service: TaskService) -> MCPServer:
 # ---------------------------------------------------------------- app + serve
 
 
-def build_app(service: TaskService, *, token: str):
-    """Return the ASGI app (MCP endpoint at /mcp, health at /health)."""
-    mcp = _build_mcp(service)
+def build_app(service: TaskService, *, token: str, host: str = "127.0.0.1", port: int = 7878):
+    """Return the ASGI app: MCP at /mcp, health at /health, the dashboard API at /api/*, the web
+    GUI at /ui/*. host/port build the links Bridge hands out (submit_task's dashboard_url, the
+    browser sign-in link) and name the session cookie. `app.state.dashboard.stop()` ends open SSE
+    streams and makes pending wait_task calls return now (serve() calls it on the exit signal)."""
+    from bridge import api  # imports this module's helpers, so not at the top
+
+    dashboard = api.Dashboard(service, token=token, host=host, port=port)
+    mcp = _build_mcp(service, dashboard.base_url)
     # The SDK adds its own Host/Origin (DNS rebinding) check for a 127.0.0.1 host.
     mcp_app = mcp.streamable_http_app(streamable_http_path="/mcp", host="127.0.0.1")
 
@@ -456,15 +469,23 @@ def build_app(service: TaskService, *, token: str):
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        dashboard.start()
         async with mcp.session_manager.run():
             try:
                 yield
             finally:
+                dashboard.stop()
                 await service.shutdown()
 
-    routes: list[BaseRoute] = [Route("/health", health, methods=["GET"]), *mcp_app.routes]
+    routes: list[BaseRoute] = [
+        Route("/health", health, methods=["GET"]),
+        *mcp_app.routes,
+        *api.build_routes(dashboard),
+    ]
     app = Starlette(routes=routes, lifespan=lifespan)
+    app.state.dashboard = dashboard
     app.add_middleware(AuthMiddleware, token=token)
+    app.add_middleware(api.DashboardGuard, dashboard=dashboard)
     return app
 
 
@@ -482,8 +503,6 @@ def check_loopback_host(host: str) -> None:
 def serve(config: Config) -> None:
     """Load token + store, build TaskService and the app, run uvicorn on config.host:config.port."""
     check_loopback_host(config.host)
-    import uvicorn
-
     from bridge.store import TaskStore
 
     token_path = paths.token_file()
@@ -491,5 +510,25 @@ def serve(config: Config) -> None:
     if not token:
         raise SystemExit(f"No Bridge token found at {token_path}. Run `bridge setup` first.")
     service = TaskService(TaskStore(paths.db_file()), config)
-    app = build_app(service, token=token)
-    uvicorn.run(app, host=config.host, port=config.port, log_level="info")
+    app = build_app(service, token=token, host=config.host, port=config.port)
+    uv_config = uvicorn.Config(
+        app,
+        host=config.host,
+        port=config.port,
+        log_level="info",
+        timeout_graceful_shutdown=SHUTDOWN_GRACE_S,  # backstop for long-lived requests
+    )
+    ExitAwareServer(uv_config, on_exit=app.state.dashboard.stop).run()
+
+
+class ExitAwareServer(uvicorn.Server):
+    """uvicorn waits for open requests to finish before it runs the lifespan shutdown, so an open
+    SSE stream would hold shutdown forever: end the streams as soon as the exit signal arrives."""
+
+    def __init__(self, config: uvicorn.Config, *, on_exit: Callable[[], None]) -> None:
+        super().__init__(config)
+        self._on_exit = on_exit
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        self._on_exit()
+        super().handle_exit(sig, frame)

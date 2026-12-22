@@ -90,6 +90,8 @@ class TaskService:
         self._wait_watchers: dict[str, DocsWatcher] = {}
         self._run_watchers: dict[str, DocsWatcher] = {}
         self._background: set[asyncio.Task[Any]] = set()
+        self._changed = asyncio.Event()  # set (and replaced) on every task change; see changed()
+        self._stopping = False  # begin_shutdown() was called: wait() returns at once
         self._recover()
 
     # ------------------------------------------------------------------ public API
@@ -128,6 +130,7 @@ class TaskService:
         )
         self._store.create(task)
         self._live[task_id] = task
+        self._notify_change()
         # Prime both watchers now, so entries already in a reused docs folder are neither
         # reported as progress nor mistaken for a BLOCKED entry from this worker.
         for watchers in (self._wait_watchers, self._run_watchers):
@@ -143,7 +146,7 @@ class TaskService:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0.0, timeout_s)
         task = self.get(task_id)
-        while not task.state.terminal:
+        while not task.state.terminal and not self._stopping:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 break
@@ -165,8 +168,11 @@ class TaskService:
             raise KeyError(f"no task {task_id!r}")
         return task
 
-    def list(self, state: TaskState | None = None) -> list[Task]:
-        return [self._live.get(t.id, t) for t in self._store.list(state)]
+    def list(
+        self, state: TaskState | None = None, *, terminal: bool | None = None, limit: int | None = None
+    ) -> list[Task]:
+        """Newest first; see TaskStore.list for terminal and limit."""
+        return [self._live.get(t.id, t) for t in self._store.list(state, terminal=terminal, limit=limit)]
 
     async def cancel(self, task_id: str) -> Task:
         """Kill the worker's process group; state -> cancelled. Worktree and branch kept."""
@@ -176,6 +182,12 @@ class TaskService:
         self._finish(task, TaskState.CANCELLED, None)
         await self._kill(task_id)
         return task
+
+    def changed(self) -> asyncio.Event:
+        """An event that gets set the next time any task is created or saved (the dashboards' SSE
+        stream waits on it). Each change swaps in a fresh event, so take it before reading the
+        tasks and wait on it afterwards: a change in between is not missed."""
+        return self._changed
 
     def read_docs(self, task_id: str, file: str) -> str:
         """file: "DECISIONS" | "CHANGELOG" (with or without .md)."""
@@ -221,6 +233,14 @@ class TaskService:
         task.warnings.append(warning)
         self._save(task)
         return {"ok": True, "task_id": task.id, "state": str(task.state), "message": "Warning recorded; carry on."}
+
+    def begin_shutdown(self) -> None:
+        """The server is about to exit: every pending and future wait() returns the task's current
+        state now, as a normal result, instead of being cut off when the server stops."""
+        self._stopping = True
+        for event in self._events.values():
+            event.set()
+        self._events.clear()
 
     async def shutdown(self) -> None:
         """Stop all running workers (server exit)."""
@@ -276,6 +296,11 @@ class TaskService:
         event = self._events.pop(task.id, None)
         if event is not None:
             event.set()
+        self._notify_change()
+
+    def _notify_change(self) -> None:
+        changed, self._changed = self._changed, asyncio.Event()
+        changed.set()
 
     def _set_state(self, task: Task, state: TaskState) -> bool:
         """Move a non-terminal task to `state`. False if it already ended (cancel, block, timeout)."""

@@ -380,3 +380,16 @@
   padding: 1rem;
   background: var(--ab-soft);
 }
+
+/* Dashboard screenshots on the home page */
+.md-typeset .tabbed-block img {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--ab-line);
+  border-radius: 0.8em;
+  box-shadow: 0 18px 40px -20px rgba(0, 0, 0, 0.35);
+}
+.md-typeset .tabbed-labels > label,
+.md-typeset .tabbed-labels > label > a {
+  text-decoration: none;
+}

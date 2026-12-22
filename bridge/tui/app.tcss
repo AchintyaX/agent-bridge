@@ -1,0 +1,99 @@
+/* agent-bridge TUI: black and white; colour lives only in the state badges (render.py). */
+
+Screen {
+    background: $background;
+    color: $foreground;
+}
+
+#topbar {
+    dock: top;
+    height: 1;
+    padding: 0 1;
+    background: $panel;
+}
+
+#tasks {
+    height: 1fr;
+    background: $background;
+}
+
+#tasks > .datatable--header {
+    background: $background;
+    color: $text-muted;
+    text-style: bold;
+}
+
+#tasks > .datatable--cursor {
+    background: $panel-lighten-2;
+    color: $foreground;
+    text-style: none;
+}
+
+#tasks > .datatable--hover {
+    background: $panel;
+}
+
+#empty {
+    height: 1fr;
+    content-align: center middle;
+    color: $text-muted;
+}
+
+#detail-body {
+    height: 1fr;
+}
+
+#detail-main {
+    width: 3fr;
+    padding: 1 2;
+}
+
+#detail-main > Static {
+    margin-bottom: 1;
+}
+
+#activity-pane {
+    width: 2fr;
+    border-left: solid $panel-lighten-2;
+    padding: 1 1 0 2;
+}
+
+#activity-title {
+    height: 1;
+    margin-bottom: 1;
+}
+
+#activity-scroll {
+    height: 1fr;
+}
+
+ConfirmCancel {
+    align: center middle;
+    background: $background 70%;
+}
+
+#confirm {
+    width: 64;
+    height: auto;
+    padding: 1 2;
+    border: round $foreground;
+    background: $surface;
+}
+
+#confirm > Static {
+    margin-bottom: 1;
+}
+
+#confirm-buttons {
+    height: auto;
+    align-horizontal: right;
+}
+
+#confirm-buttons Button {
+    margin-left: 2;
+    min-width: 18;
+}
+
+Footer {
+    background: $panel;
+}

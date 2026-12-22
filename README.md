@@ -29,6 +29,8 @@ Ask in plain words, in either CLI:
 
 Your agent writes a task with checkable success criteria and verification commands, submits it, and waits. Cursor works in `~/.bridge/worktrees/<task-id>`, commits, and rebases onto `main`. Bridge verifies and merges, and your agent reports back what changed. Ask *"how's the task going?"* or *"what did the worker do?"* any time.
 
+Watch tasks live with `bridge tui` in a terminal or `bridge open` in your browser. See [Dashboards](https://achintyax.github.io/agent-bridge/dashboards/).
+
 What a worker can and can't do: [Safety & sandbox](https://achintyax.github.io/agent-bridge/safety/).
 
 ## Development

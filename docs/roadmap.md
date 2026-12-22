@@ -33,7 +33,6 @@ v1 ships only the checks needed to make delegation safe enough to use, then wait
 Not built yet, in rough order:
 
 - **`bridge gc`.** Remove the worktrees, `bridge/<task-id>` branches and `refs/bridge/base/<task-id>` refs that Bridge keeps for failed, cancelled and `needs_user` tasks. Until then, [remove them by hand](concepts.md#leftovers-from-unfinished-tasks).
-- **Dashboards.** A terminal dashboard (`bridge tui`) and a local web dashboard (`bridge open`, on `127.0.0.1`) showing running tasks and their progress from the worker's notes.
 - **Earlier blocker detection.** Checking MCP server logins before a worker starts; a stall watchdog (no events for N minutes) in addition to the wall-clock limit; recognizing review rejections and provider refusals in the event stream; listing the actions a worker had already taken when it stopped.
 - **Better quota handling.** Precise mapping of each CLI's usage-limit messages, including the reset time.
 - **ACP adapter.** Drive workers over the Agent Client Protocol instead of headless CLIs, behind the same adapter interface.

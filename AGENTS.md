@@ -16,13 +16,13 @@ Two front ends show running tasks and how far each has got:
 
 ## Status
 
-v0.1, Python 3.12+ managed with `uv` (package `agent-bridge`, command `bridge`). The server, runner, both adapters, sandbox, git flow, verifier, `bridge setup` / `doctor` / `uninstall` and the skill bundle are built; the TUI and GUI are not built yet. Commands:
+v0.1, Python 3.12+ managed with `uv` (package `agent-bridge`, command `bridge`). The server, runner, both adapters, sandbox, git flow, verifier, `bridge setup` / `doctor` / `uninstall`, the skill bundle, the dashboard API (`bridge/api.py`), the Textual TUI (`bridge/tui/`, `bridge tui`) and the static web GUI (`bridge/web/`, `bridge open`) are built. Commands:
 
 - Install dev deps: `uv sync --all-groups`
 - All tests: `uv run --frozen pytest -q`; one test: `uv run --frozen pytest tests/test_x.py::test_name -q`
 - Lint: `uvx ruff check bridge tests`
 - Docs preview: `uv run --frozen --group docs mkdocs serve` (CI runs `mkdocs build --strict`)
-- Run: `bridge serve` (foreground server), `bridge setup` (launchd agent, MCP entries, skills), `bridge doctor`, `bridge status`
+- Run: `bridge serve` (foreground server), `bridge setup` (launchd agent, MCP entries, skills), `bridge doctor`, `bridge status`, `bridge tui`, `bridge open`
 
 This is a public GitHub repo (`AchintyaX/agent-bridge`) with docs on GitHub Pages (mkdocs-material under `docs/`, deployed by `.github/workflows/docs.yml`). Private research notes (e.g. `spec-docs.md`) may exist in a local checkout: they are git-ignored, never committed, and their internal names, URLs and repo names must never be copied into public files. `bridge setup` installs Bridge's skill bundle into `~/.claude/skills/`, which both CLIs read. v1 builds only the v1 must-have checks (M1–M13); don't build the deferred ones until asked.
 

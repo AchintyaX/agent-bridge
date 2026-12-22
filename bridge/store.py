@@ -119,14 +119,26 @@ class TaskStore:
             if cur.rowcount == 0:
                 raise KeyError(f"no task {task.id}")
 
-    def list(self, state: TaskState | None = None) -> list[Task]:
-        """Newest first."""
+    def list(
+        self, state: TaskState | None = None, *, terminal: bool | None = None, limit: int | None = None
+    ) -> list[Task]:
+        """Newest first. terminal=True/False keeps only finished / unfinished tasks; limit caps the count."""
         sql = "SELECT data FROM tasks"
-        args: tuple[Any, ...] = ()
+        where: list[str] = []
+        args: list[Any] = []
         if state is not None:
-            sql += " WHERE state = ?"
-            args = (str(state),)
+            where.append("state = ?")
+            args.append(str(state))
+        if terminal is not None:
+            wanted = [str(s) for s in TaskState if s.terminal is terminal]
+            where.append(f"state IN ({', '.join('?' * len(wanted))})")
+            args.extend(wanted)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY created_at DESC, rowid DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(int(limit))
         with self._conn() as conn:
             rows = conn.execute(sql, args).fetchall()
         return [_task_from_json(r[0]) for r in rows]
