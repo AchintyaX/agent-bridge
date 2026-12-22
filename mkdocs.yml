@@ -72,6 +72,7 @@ nav:
   - Home: index.md
   - Installation: installation.md
   - Concepts: concepts.md
+  - Architecture: architecture.md
   - Task spec: task-spec.md
   - Skills: skills.md
   - Dashboards: dashboards.md

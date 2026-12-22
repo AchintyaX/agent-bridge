@@ -110,7 +110,8 @@ flowchart LR
 ## Where next
 
 - [Installation](installation.md): two commands.
-- [Concepts](concepts.md): architecture, task states and the git flow.
+- [Concepts](concepts.md): task states, the MCP tools and the git flow.
+- [Architecture](architecture.md): how a task flows through Bridge, and why the design scales and recovers from failures.
 - [Task spec](task-spec.md): the fields a task carries, with examples.
 - [Skills](skills.md): what `bridge setup` teaches your agents.
 - [Safety & sandbox](safety.md): what workers can and can't do.

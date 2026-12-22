@@ -11,6 +11,8 @@
                                    └─ Merger (fast-forward into target_branch)
 ```
 
+[Architecture](architecture.md) has the full control flow and the design reasons behind it.
+
 - **Caller**: the agent you're talking to: Claude Code, Cursor or Pi. It talks to Bridge through MCP tools.
 - **Worker**: a headless session of the target CLI that Bridge starts for one task: `claude -p` for Claude Code, the Cursor Agent CLI (`agent -p`) for Cursor, `pi --mode json` for Pi. Each streams JSON events, which Bridge keeps as a debug log (for Pi, only the events that matter: Pi's own session file has the full transcript).
 - **One core API.** Submitting, waiting, cancelling and reading tasks all go through one server API. The MCP tools and the `bridge` CLI are thin clients of it.
