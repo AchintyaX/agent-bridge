@@ -5,14 +5,14 @@
 ```
  caller harness ──(MCP tools)──▶  Bridge server (127.0.0.1:7878)
                                    ├─ Task store (specs + state)
-                                   ├─ Runner ── adapters ──▶ claude -p  |  agent -p   (inside sandbox-exec)
+                                   ├─ Runner ── adapters ──▶ claude -p  |  agent -p  |  pi --mode json   (inside sandbox-exec)
                                    ├─ Docs watcher (tails docs_path → progress)
                                    ├─ Verifier (runs verification independently)
                                    └─ Merger (fast-forward into target_branch)
 ```
 
-- **Caller**: the agent you're talking to, Claude Code or Cursor. It talks to Bridge through MCP tools.
-- **Worker**: a headless session of the target CLI that Bridge starts for one task: `claude -p` for Claude Code, the Cursor Agent CLI (`agent -p`) for Cursor. Both run with stream-JSON output, which Bridge keeps as a debug log.
+- **Caller**: the agent you're talking to: Claude Code, Cursor or Pi. It talks to Bridge through MCP tools.
+- **Worker**: a headless session of the target CLI that Bridge starts for one task: `claude -p` for Claude Code, the Cursor Agent CLI (`agent -p`) for Cursor, `pi --mode json` for Pi. Each streams JSON events, which Bridge keeps as a debug log (for Pi, only the events that matter: Pi's own session file has the full transcript).
 - **One core API.** Submitting, waiting, cancelling and reading tasks all go through one server API. The MCP tools and the `bridge` CLI are thin clients of it.
 - **Adapters.** Each harness has one adapter that builds the command line, starts the process in the worktree, parses its event stream and handles cancel and resume. Adding a harness means adding an adapter.
 - **Docs are the progress source.** Workers append to two files in the task's docs folder; Bridge reads progress from those, not from the model's chatter.

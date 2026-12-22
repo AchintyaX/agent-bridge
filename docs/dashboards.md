@@ -35,7 +35,7 @@ bridge open t-1a2b3c4d   # straight to one task
 `bridge open` signs your browser in and opens `http://127.0.0.1:7878/ui/`. The link it prints works once, within 60 seconds, and the session lasts 12 hours or until the server restarts. If the page says you're signed out, run `bridge open` again.
 
 - **Task list.** Active or all tasks, each with a coloured state, the title, harness, repo and target branch, age, and the latest note. Tasks that need you are highlighted with the action to take, and the browser tab shows how many need you.
-- **Task detail.** Linkable as `#/tasks/<task-id>`. Shows what needs you (with a copy button for the action), the notes timeline with `BLOCKED` entries highlighted, the spec, the verification results, the git details and the live activity log. Unfinished tasks have a **Cancel** button with a confirm step.
+- **Task detail.** Linkable as `#/tasks/<task-id>`. Shows what needs you (with a copy button for the action), the notes timeline with `BLOCKED` entries highlighted, the spec, the verification results, the git details and the live activity log (the worker's messages and tool calls, tool calls that failed and why, and notices such as provider retries or the Pi guard's status). Unfinished tasks have a **Cancel** button with a confirm step.
 - **Light and dark.** Follows your system setting; the toggle in the header overrides it.
 
 The page loads nothing from the internet and runs under a strict content security policy. Text written by workers is always shown as plain text.

@@ -11,7 +11,7 @@ hide:
 
 # agent-bridge
 
-<p class="ab-tagline">Let Claude Code and Cursor hand work to each other, and get it back verified and merged.</p>
+<p class="ab-tagline">Let Claude Code, Cursor and Pi hand work to each other, and get it back verified and merged.</p>
 
 [Get started](installation.md){ .md-button .md-button--primary }
 [View on GitHub](https://github.com/AchintyaX/agent-bridge){ .md-button }
@@ -24,7 +24,7 @@ bridge setup
 ```
 
 <div class="ab-features" markdown>
-<div markdown>**Native delegation**<p>Both CLIs talk to Bridge over MCP.</p></div>
+<div markdown>**Native delegation**<p>Every agent talks to Bridge over MCP.</p></div>
 <div markdown>**Isolated**<p>A git worktree and branch per task.</p></div>
 <div markdown>**Contained**<p>Every worker runs under <code>sandbox-exec</code>.</p></div>
 <div markdown>**Verified**<p>Bridge runs your checks before it merges.</p></div>
@@ -52,16 +52,16 @@ Follow each delegated task live from your terminal or your browser: its state, t
 
 ## What it is
 
-agent-bridge (command: `bridge`) is a small local server. One coding agent, the **caller**, submits a task. Bridge starts a headless session of the other agent, the **worker**, in its own git worktree, wrapped in a macOS `sandbox-exec` profile that limits where it can write. It follows the worker's progress through the notes the worker writes, runs your verification commands itself, and fast-forward merges the result into your branch. It never pushes.
+agent-bridge (command: `bridge`) is a small local server. One coding agent, the **caller**, submits a task. Bridge starts a headless session of another agent, the **worker**, in its own git worktree, wrapped in a macOS `sandbox-exec` profile that limits where it can write. It follows the worker's progress through the notes the worker writes, runs your verification commands itself, and fast-forward merges the result into your branch. It never pushes.
 
 !!! warning "Early software: v0.1, macOS only"
     agent-bridge is at v0.1. The sandbox relies on macOS `sandbox-exec`, so macOS is the only supported platform for now. Expect rough edges, and read [Safety & sandbox](safety.md) before you delegate anything that touches shared systems.
 
 ## Why
 
-You're in Claude Code and want Cursor to take a side task, or the other way round, without babysitting a second window. Doing it by hand means copy-pasting context, watching the other agent, checking its work, and merging it. Bridge does that loop for you:
+You're in Claude Code and want Cursor to take a side task, or the other way round, or you want [Pi](https://pi.dev) on it, without babysitting a second window. Doing it by hand means copy-pasting context, watching the other agent, checking its work, and merging it. Bridge does that loop for you:
 
-- **Native delegation.** Both CLIs talk to Bridge over MCP. You just say *"delegate this to Cursor: …"*.
+- **Native delegation.** Claude Code, Cursor and Pi all talk to Bridge over MCP. You just say *"delegate this to Cursor: …"*.
 - **Isolated.** Each task gets its own git worktree and branch, so parallel tasks don't collide with you or each other.
 - **Contained.** Every worker runs inside a `sandbox-exec` profile: it can read anything, but in your repo it can write only its worktree, its notes folder and its own git branch. (It can also write a few places the CLIs need, such as their own settings folders; see [Safety](safety.md).)
 - **Verified.** A worker saying "done" isn't success. Bridge runs the task's verification commands on its own and merges only if they all pass.
@@ -72,7 +72,7 @@ You're in Claude Code and want Cursor to take a side task, or the other way roun
 ```mermaid
 flowchart LR
     subgraph You
-        C["Caller<br/>Claude Code or Cursor"]
+        C["Caller<br/>Claude Code, Cursor or Pi"]
     end
     subgraph B["Bridge server (127.0.0.1)"]
         S[Task store]
@@ -82,7 +82,7 @@ flowchart LR
         M[Merger]
     end
     subgraph W["sandbox-exec"]
-        X["Worker<br/>claude -p / cursor agent -p<br/>in ~/.bridge/worktrees/&lt;id&gt;"]
+        X["Worker<br/>claude -p / agent -p / pi --mode json<br/>in ~/.bridge/worktrees/&lt;id&gt;"]
     end
     C -- "MCP: submit_task, wait_task" --> S
     S --> R --> X

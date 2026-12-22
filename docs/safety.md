@@ -20,12 +20,15 @@ The profile lets the worker **read anything and use the network**, but **write o
 - any paths you list in `extra_write_paths` in `~/.bridge/config.toml`;
 - the CLI's own state:
     - **Claude Code**: `~/.claude`, `~/.claude.json` (and its temporary siblings), and Claude Code's own temp folders under `/private/tmp`;
-    - **Cursor**: `~/.cursor` and the task's Bridge-owned `CURSOR_CONFIG_DIR`.
+    - **Cursor**: `~/.cursor`, the task's Bridge-owned `CURSOR_CONFIG_DIR`, and the Cursor CLI's own `/private/tmp/cursor-agent-persist-<uid>` folder, which it creates whenever it resumes a session;
+    - **Pi**: the task's own Pi config and session folders (under `~/.bridge/run/<task-id>/`), and in `~/.pi/agent` **only** `auth.json` and `mcp-auth.json` (and their lock folders), so logins can refresh. Nothing else under `~/.pi`.
 
-!!! warning "Your agent settings are writable"
+!!! warning "Your agent settings are writable (Claude Code and Cursor)"
     Because `~/.claude` is writable for Claude Code workers (and `~/.cursor` for Cursor workers), a worker **could change your own settings, hooks, skills or MCP configuration, and the change would persist** after the task ends and apply to your interactive sessions. The CLIs need these folders to run, so they can't be locked yet. If you're unsure about a task, look over recent changes in those folders afterwards.
 
-What a worker **can't** write: its own sandbox profile and Claude Code settings file. Bridge keeps those outside every writable path and regenerates them before every launch, including resumes, so a worker can't loosen the rules for its next run. The worktree's own `.claude/` and `.cursor/` folders are write-locked too (except the few state folders the CLIs write at runtime, such as hook state and plans), so a worker can't loosen its own project-level agent settings. Workers also run with `gc.auto=0`, so git never repacks the shared object store.
+    Pi workers are tighter: each runs from a Bridge-built copy of your Pi config (`--agent-dir`), with only your login files shared, so a Pi worker can't change your Pi settings, extensions, skills or MCP servers.
+
+What a worker **can't** write: its own sandbox profile, its Claude Code settings file, and for Pi its guard policy and per-task Pi `settings.json` and `mcp.json`. Bridge keeps those outside every writable path and regenerates them before every launch, including resumes, so a worker can't loosen the rules for its next run. The worktree's own `.claude/` and `.cursor/` folders are write-locked too (except the few state folders the CLIs write at runtime, such as hook state and plans), so a worker can't loosen its own project-level agent settings. Workers also run with `gc.auto=0`, so git never repacks the shared object store.
 
 Bridge relies on this wrapper rather than the CLIs' own sandbox options: in testing, a CLI's built-in sandbox flag didn't stop a headless session from writing outside its workspace, and Claude Code's built-in sandbox setting covers only its Bash tool.
 
@@ -41,6 +44,7 @@ Workers don't stop to ask for approval, and Bridge doesn't curate per-task tool 
 
 - **Claude Code** runs with `--permission-mode auto --permission-prompts none`: a classifier reviews each action and blocks risky ones. Bridge never uses `bypassPermissions`. If the session doesn't actually start in auto mode (for example an admin setting turned it off), Bridge stops it and the task ends as `needs_user` / `permission_mode_unavailable`.
 - **Cursor** runs with `--auto-review`, plus a Bridge-owned, per-task `CURSOR_CONFIG_DIR`: a copy of your CLI config with `approvalMode: "allowlist"`, linked to the rest of `~/.cursor` so your MCP servers, logins and hooks keep working. Without its own config folder, your personal approval mode could silently override `--auto-review`.
+- **Pi** has no approval system or classifier: it runs every tool call. Bridge starts it with `--no-approve`, so the repo's `.pi/` folder (extensions, settings, MCP servers) is never loaded, and with only two extensions: Pi's built-in MCP support and Bridge's guard (below). Your own Pi extensions and packages aren't loaded either. Your MCP servers, model and skills are kept; repo skills in `.agents/skills` and `.pi/skills` are passed in explicitly, since skills are instructions, not code.
 
 ## Default prod protection
 
@@ -48,6 +52,12 @@ Every launch carries a default deny list, in two layers for Claude Code:
 
 - **Claude Code**: deterministic `permissions.deny` rules (`git push`, merging or approving pull / merge requests, mutating `kubectl` / `helm` commands), which block a matching tool call before the classifier is even asked, **plus** `autoMode.hard_deny` rules for the classifier, which also catch the same actions phrased differently (MCP tools, scripts, aliases). Both are passed through `--settings`, and hard-deny rules hold even when the task text asks for the action.
 - **Cursor**: `permissions.deny` patterns in the per-task config copy: prod-mutating MCP tools, PR / MR merge and approve tools, `git push`, and `Shell(...)` rules for mutating `kubectl` / `helm` commands.
+- **Pi**: Bridge's guard extension, which checks every tool call before it runs. Bridge compiles Claude Code's `permissions.deny` rules and your `cursor_deny` patterns into a per-task policy file, and the guard blocks:
+    - `bash` commands that match a rule, checked per segment: the command is split on shell operators, and wrappers such as `env`, `timeout` or `VAR=value` prefixes are stripped first;
+    - MCP tools whose name matches a rule;
+    - `write` and `edit` outside the worktree, the docs folder, the temp folder and `extra_write_paths`.
+
+    A blocked call returns a `Bridge: …` reason to the model, which carries on without it. The guard is loaded last, so it sees each call after any other extension could have changed it. It **fails closed**: if the policy file is missing, unreadable or malformed, every tool call is blocked. It also proves it loaded: before the model starts, Bridge checks the guard's marker and the policy's hash, and stops the task as `needs_user` / `permission_mode_unavailable` if either is missing or wrong.
 
 If the protection can't be applied, the worker isn't started and the task fails.
 
@@ -55,8 +65,9 @@ If the protection can't be applied, the worker isn't started and the task fails.
     - Deny rules match a **tool's name** (or a shell command's text). A tool whose action is an *argument*, such as a generic "run this API request" or "execute command" MCP tool, can't be matched by name, so the deny list can't stop it; only Claude's classifier rules might.
     - Cursor's rules can't look at tool arguments, so they block every mutating Kubernetes / Helm MCP tool, not just production ones.
     - `git push` is not stopped by the sandbox (the network is open). Only these rules stand in its way.
+    - **Pi has no classifier behind its rules.** The guard matches command text, and `bash` runs arbitrary code: a command built at run time (in a script file, from variables, encoded) isn't recognized. For Pi workers the `sandbox-exec` boundary is the real limit; the guard catches the direct forms. Pi workers also inherit `shellCommandPrefix` and `shellPath` from your Pi settings, and the server's environment (such as `BASH_ENV`); an alias or function defined there could hide a command from the guard. Bridge sets none of these.
 
-The patterns are generic. Check them against the tool names of the MCP servers you actually use, and extend them in `~/.bridge/config.toml` (`claude_hard_deny`, `cursor_deny`).
+The patterns are generic. Check them against the tool names of the MCP servers you actually use, and extend them in `~/.bridge/config.toml` (`claude_hard_deny`, `cursor_deny`; the Pi guard enforces `cursor_deny` too).
 
 ### The one opt-out
 
@@ -81,13 +92,15 @@ Everything else is refused: `submit_task` (so delegation is at most one level de
 
 ## Commits and attribution
 
-- Workers commit with **your repo's git identity** and **no AI attribution trailer**. Bridge turns attribution off in both CLIs' settings (Claude Code `--settings` `attribution`, Cursor `attributeCommitsToAgent` / `attributePRsToAgent` set to `false`), because a rule in the repo isn't enough: the Cursor CLI adds its trailer below the model.
+- Workers commit with **your repo's git identity** and **no AI attribution trailer**. Bridge turns attribution off in the Claude Code and Cursor settings (Claude Code `--settings` `attribution`, Cursor `attributeCommitsToAgent` / `attributePRsToAgent` set to `false`), because a rule in the repo isn't enough: the Cursor CLI adds its trailer below the model. Pi adds no trailer.
 - Workers commit only on their own branch and never push. Bridge merges only after its own verification passes, fast-forward only, and **never pushes**.
 - If your repo's root `CLAUDE.md` / `AGENTS.md` isn't committed, it won't be in the worktree, so Bridge adds its text to the worker's prompt. It doesn't copy the file into the worktree, where it could get committed.
 
 ## Billing
 
-Bridge removes `ANTHROPIC_API_KEY` from worker environments, so Claude Code workers use your Claude plan instead of switching to API billing. Workers share your plan's usage limits with your interactive sessions; running many in parallel uses them up quickly.
+Bridge removes `ANTHROPIC_API_KEY` from Claude Code and Cursor worker environments, so Claude Code workers use your Claude plan instead of switching to API billing. Workers share your plan's usage limits with your interactive sessions; running many in parallel uses them up quickly.
+
+Pi workers use your Pi login and default model (or `pi_model`, or the task's `model`), billed however that provider bills you; with an API provider that's per token. Pi workers keep `ANTHROPIC_API_KEY`, since Pi's Anthropic provider may need it.
 
 ## The server
 

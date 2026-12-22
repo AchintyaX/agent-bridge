@@ -21,6 +21,8 @@ uvx ruff check bridge tests                               # lint
 
 Set `BRIDGE_HOME` to point Bridge at a scratch home folder instead of `~/.bridge`; the tests do this.
 
+The Pi guard's own tests (`tests/pi/bridge-guard.test.mjs`) run under `node --test`, started by `tests/test_pi_guard.py`; they're skipped without Node.js 22.18 or newer.
+
 ## Run the server from a checkout
 
 ```bash
@@ -47,7 +49,8 @@ Pushes to `main` that touch `docs/**` or `mkdocs.yml` deploy the site to GitHub 
 | `bridge/models.py` | Task spec, task states, error kinds: the shared types |
 | `bridge/runner.py` | `TaskService`, the one core API (submit, wait, cancel, the task lifecycle) |
 | `bridge/server.py` | MCP over Streamable HTTP on `127.0.0.1` |
-| `bridge/adapters/` | One adapter per harness (`claude.py`, `cursor.py`) behind `base.py` |
+| `bridge/adapters/` | One adapter per harness (`claude.py`, `cursor.py`, `pi.py`) behind `base.py` |
+| `bridge/pi/` | `bridge-guard.ts`, the Pi extension that enforces prod protection for Pi workers (no build step, no imports) |
 | `bridge/sandbox.py` | The `sandbox-exec` profile and worker environment |
 | `bridge/gitflow.py` | Snapshot, worktree, rebase check, fast-forward merge |
 | `bridge/verifier.py` | Runs the spec's verification commands |
@@ -59,7 +62,14 @@ Pushes to `main` that touch `docs/**` or `mkdocs.yml` deploy the site to GitHub 
 
 ## Adding a harness
 
-Write one adapter in `bridge/adapters/` that builds the command line, parses the CLI's event stream into Bridge's common event type, classifies its exit, and handles cancel and resume. Nothing else in the core should need to change. Check the CLI's `--help` on the installed version first: headless flags change between releases.
+Write one adapter in `bridge/adapters/` that builds the command line, parses the CLI's event stream into Bridge's common event type, classifies its exit, and handles cancel and resume. The task lifecycle, verification and merging don't change. Around the adapter, a harness usually also needs:
+
+- its value in `Harness` (`bridge/models.py`) and the `submit_task` enum;
+- its own state folders in the sandbox profile (`bridge/sandbox.py`);
+- a per-task config and the prod protection in a form it enforces (`bridge/harness_config.py`, `bridge/protection.py`);
+- a setup step, doctor checks and uninstall (`bridge/install.py`, `bridge/doctor.py`), and a row in the `bridge-delegate` skill.
+
+Check the CLI's `--help` on the installed version first: headless flags change between releases.
 
 ## Contributing
 

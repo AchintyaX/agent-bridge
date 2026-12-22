@@ -2,11 +2,11 @@
 
 The MCP tools tell an agent *what* it can call. The skill bundle tells it **when** delegating makes sense and **how** to do it well: writing a checkable spec, waiting correctly, and relaying blockers instead of retrying.
 
-`bridge setup` copies three skills from the package (`bridge/skills/`) into `~/.claude/skills/`. That one folder covers both CLIs: Claude Code reads user skills from there, and so does Cursor. `bridge setup` overwrites only Bridge's own skill folders, `bridge uninstall` removes them, and `bridge doctor` checks they match the installed version.
+`bridge setup` copies three skills from the package (`bridge/skills/`) into `~/.claude/skills/`. That folder covers Claude Code and Cursor: both read user skills from there. Pi doesn't, so when Pi is installed the same skills also go into `~/.pi/agent/skills/`. `bridge setup` overwrites only Bridge's own skill folders, `bridge uninstall` removes them, and `bridge doctor` checks they match the installed version.
 
 | Skill | Triggers on | What it teaches |
 |---|---|---|
-| `bridge-delegate` | "delegate this to Cursor / Claude", "hand this off", "run this in parallel" | When delegating helps. Writing the spec: a clear description, **checkable** success criteria, runnable verification commands, and `base_branch`, `target_branch`, `docs_path`, `model`, `timeout_s` only when needed. Calling `submit_task`, then looping `wait_task` until the task is terminal, then relaying the result |
+| `bridge-delegate` | "delegate this to Cursor / Claude / Pi", "hand this off", "run this in parallel" | When delegating helps. Which harness: the one you named, otherwise Claude Code hands to Cursor, Cursor to Claude Code, and Pi to Claude Code; Pi is a worker only when you name it. Writing the spec: a clear description, **checkable** success criteria, runnable verification commands, and `base_branch`, `target_branch`, `docs_path`, `model`, `timeout_s` only when needed. Calling `submit_task`, then looping `wait_task` until the task is terminal, then relaying the result |
 | `bridge-status` | "how's the task going", "what's running", "cancel the task" | `list_tasks` (optionally `state`) and `get_task`. On `needs_user`: relay `user_action` to you word for word and never retry automatically. `cancel_task` when asked |
 | `bridge-review` | a task finished, "what did the worker do", "why did it fail" | Reading `DECISIONS.md` and `CHANGELOG.md` with `read_task_docs`, showing what was merged into the target branch with `git log` / `git diff`, and explaining which verification command failed and why |
 

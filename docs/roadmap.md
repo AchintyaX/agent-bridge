@@ -1,6 +1,6 @@
 # Roadmap
 
-agent-bridge is at **v0.1**: macOS only, two harnesses, driven entirely through MCP tools from inside your agent.
+agent-bridge is at **v0.1**: macOS only, three harnesses (Claude Code, Cursor, Pi), driven entirely through MCP tools from inside your agent.
 
 ## v1 scope
 
@@ -10,13 +10,14 @@ v1 ships only the checks needed to make delegation safe enough to use, then wait
 
 - The spec is validated on submit.
 - The task's starting point is snapshotted, its worktree and docs folder are created.
-- Every worker launch is wrapped in the `sandbox-exec` profile, with attribution off, `ANTHROPIC_API_KEY` removed, a per-task token set, and (for Cursor) a per-task config folder. If any of it can't be applied, the worker isn't started.
+- Every worker launch is wrapped in the `sandbox-exec` profile, with attribution off, `ANTHROPIC_API_KEY` removed (Claude Code and Cursor), a per-task token set, and (for Cursor and Pi) a per-task config folder. If any of it can't be applied, the worker isn't started.
 - Default prod protection is applied to every launch, unless turned off in Bridge's config.
 - Parallel tasks are fine: each has its own worktree, branch and config.
 
 **While it runs**
 
 - Claude Code must start in auto mode, or the task ends as `needs_user`.
+- A Pi worker's guard must prove it loaded Bridge's policy before the model runs, or the task ends as `needs_user`.
 - Workers can't delegate.
 - A wall-clock time limit per task (default 30 minutes).
 - A `BLOCKED — <reason>` changelog entry stops the worker and ends the task as `needs_user`.
@@ -37,7 +38,7 @@ Not built yet, in rough order:
 - **Better quota handling.** Precise mapping of each CLI's usage-limit messages, including the reset time.
 - **ACP adapter.** Drive workers over the Agent Client Protocol instead of headless CLIs, behind the same adapter interface.
 - **Push notifications.** Tell the caller a task finished without it having to poll.
-- **More harnesses.** Other coding-agent CLIs, each as one new adapter.
+- **More harnesses.** Other coding-agent CLIs, each as one new adapter (see [Adding a harness](development.md#adding-a-harness)).
 - **More platforms.** Linux support needs a different write-boundary mechanism than macOS `sandbox-exec`.
 
 Ideas and requests are welcome in [issues](https://github.com/AchintyaX/agent-bridge/issues).
