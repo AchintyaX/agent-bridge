@@ -67,7 +67,7 @@ COLUMNS: list[tuple[str, str, int | None]] = [
 LOADING, EMPTY_ACTIVE, EMPTY_ALL = (
     "Loading tasks…",
     "No active tasks. Press a to show all tasks.",
-    "No tasks yet. Hand one off from Claude Code or Cursor and it shows up here.",
+    "No tasks yet. Hand one off from Claude Code, Cursor or Pi and it shows up here.",
 )
 
 
@@ -96,6 +96,18 @@ def _bullets(items: Any) -> RenderableType:
         out.append("• ")
         out.append_text(plain(item))
     return out
+
+
+# Activity kinds that stand out: a failed tool call, and notices (provider retries, the Pi guard).
+_ACTIVITY_STYLES = {"tool_completed": "red", "notice": "yellow"}
+_HARNESS_LABELS = {"claude-code": "Claude Code", "cursor": "Cursor", "pi": "Pi"}
+
+
+def harness_label(harness: Any) -> str:
+    """Display name of a harness id ("claude-code" -> "Claude Code"); an unknown id is shown as sent."""
+    if harness is None:
+        return ""
+    return _HARNESS_LABELS.get(harness, str(harness)) if isinstance(harness, str) else str(harness)
 
 
 class TopBar(Static):
@@ -314,7 +326,7 @@ class DetailScreen(Screen):
         head.append_text(state_badge(s.get("state", "…")))
         head.append("  ")
         head.append(clean_line(s.get("id", self.task_id)), style="bold")
-        for value in (s.get("harness"), s.get("repo_name")):
+        for value in (harness_label(s.get("harness")), s.get("repo_name")):
             if value:
                 head.append("  ·  ", style="dim")
                 head.append(clean_line(value, 40))
@@ -458,9 +470,15 @@ class DetailScreen(Screen):
         if not self.activity_events:
             out.append("No activity yet.", style="dim")
         for e in self.activity_events:
-            kind = clean_line(e.get("kind", ""), 14)
-            out.append(f"{kind:<14} ", style="dim")
-            out.append_text(plain(e.get("summary", ""), one_line=True, max_len=300))
+            raw_kind = e.get("kind", "")
+            # Only failed tools are listed as completed (successes fold into their start line).
+            kind = "tool failed" if raw_kind == "tool_completed" else clean_line(raw_kind, 14)
+            style = _ACTIVITY_STYLES.get(raw_kind, "")
+            out.append(f"{kind:<14} ", style=style or "dim")
+            summary = plain(e.get("summary", ""), one_line=True, max_len=300)
+            if style:
+                summary.stylize(style)
+            out.append_text(summary)
             out.append("\n")
         self.query_one("#activity", Static).update(out)
         if at_end:
@@ -689,7 +707,7 @@ class BridgeApp(App[int]):
         return [
             state_badge(t.get("state")),
             plain(t.get("id", ""), one_line=True, max_len=20),
-            plain(t.get("harness", ""), one_line=True, max_len=20),
+            plain(harness_label(t.get("harness", "")), one_line=True, max_len=20),
             plain(t.get("title", ""), "bold", one_line=True, max_len=100),
             plain(t.get("repo_name", ""), one_line=True, max_len=30),
             Text(format_age(self.age_of(t))),

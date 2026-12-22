@@ -209,7 +209,7 @@ def env(tmp_path, bridge_home, monkeypatch):
     monkeypatch.setattr(gitflow, "cleanup", git.cleanup)
     profiles: list[dict[str, Any]] = []
     envs: list[dict[str, Any]] = []
-    hc: dict[str, list[Any]] = {"unlinked": [], "linked": [], "cursor_dirs": []}
+    hc: dict[str, list[Any]] = {"unlinked": [], "linked": [], "cursor_dirs": [], "pi_dirs": []}
 
     def build_profile(**kw: Any) -> str:
         profiles.append(kw)
@@ -225,6 +225,12 @@ def env(tmp_path, bridge_home, monkeypatch):
         hc["cursor_dirs"].append(dest)
         return dest
 
+    def build_pi_agent_dir(dest: Path, *, bridge_mcp: Any) -> Path:
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "mcp.json").write_text("{}")
+        hc["pi_dirs"].append((dest, bridge_mcp))
+        return dest
+
     def link_cursor_mcp_auth(*, source_repo: Path, worktree: Path) -> Path:
         hc["linked"].append(worktree)
         return worktree / "fake-link"
@@ -238,6 +244,7 @@ def env(tmp_path, bridge_home, monkeypatch):
     )
     monkeypatch.setattr(harness_config, "build_cursor_config_dir", build_cursor_config_dir)
     monkeypatch.setattr(harness_config, "link_cursor_mcp_auth", link_cursor_mcp_auth)
+    monkeypatch.setattr(harness_config, "build_pi_agent_dir", build_pi_agent_dir)
     monkeypatch.setattr(
         harness_config,
         "write_cursor_worktree_mcp",
@@ -258,7 +265,7 @@ def env(tmp_path, bridge_home, monkeypatch):
 
     def service(modes: list[str] | None = None) -> tuple[TaskService, FakeAdapter]:
         adapter = FakeAdapter(script, modes or ["ok"])
-        adapters = {Harness.CLAUDE: adapter, Harness.CURSOR: adapter}
+        adapters = {Harness.CLAUDE: adapter, Harness.CURSOR: adapter, Harness.PI: adapter}
         return TaskService(e.store, e.config, adapters=adapters), adapter
 
     def spec(**kw: Any) -> TaskSpec:
@@ -748,3 +755,157 @@ async def test_restart_recovery_releases_cursor_auth(env):
     )
     env.service()
     assert env.hc["unlinked"] == [env.tmp / "wt" / "old-c"]
+
+
+# ------------------------------------------------------------------ Pi
+
+
+async def test_pi_task_runtime_folders_and_protected_files(env):
+    """Pi with prod protection off: per-task --agent-dir and --session-dir, writable through
+    runtime_write_paths; the MCP config and settings in it are protected; repo skills passed."""
+    from bridge import paths
+
+    env.config.prod_protection = False
+    svc, adapter = env.service(["ok"])
+    task = await svc.submit(env.spec(harness=Harness.PI))
+    t = await finish(svc, task)
+    assert t.state is TaskState.SUCCEEDED, t.error
+    run = paths.task_runtime_dir(t.id)
+    (launch,) = adapter.launches
+    assert (launch.config_dir, launch.session_dir, launch.policy_path) == (run / "pi-agent", run / "pi-sessions", None)
+    assert all(kw["runtime_write_paths"] == [run / "pi-agent", run / "pi-sessions"] for kw in env.profiles)
+    assert all(
+        {run / "pi-agent" / "mcp.json", run / "pi-agent" / "settings.json", run / "pi-policy.json"}
+        <= set(kw["protected_files"])
+        for kw in env.profiles
+    )
+    assert [d for d, _ in env.hc["pi_dirs"]] == [run / "pi-agent"] * 2  # before the launch and before verify
+    assert env.hc["pi_dirs"][0][1] is None  # no Bridge token in this test home: no Bridge MCP entry
+    assert not (run / "pi-policy.json").exists()  # protection off: no guard, no policy
+
+
+async def test_pi_task_passes_repo_skill_dirs(env, monkeypatch):
+    env.config.prod_protection = False
+    prepare = env.git.prepare_worktree
+
+    def prepare_with_skills(*args: Any) -> gitflow.WorktreeInfo:
+        info = prepare(*args)
+        (info.path / ".agents" / "skills" / "s1").mkdir(parents=True)
+        (info.path / ".pi").mkdir()  # a bare .pi/ without skills/ is not passed
+        return info
+
+    monkeypatch.setattr(gitflow, "prepare_worktree", prepare_with_skills)
+    svc, adapter = env.service(["ok"])
+    t = await finish(svc, await svc.submit(env.spec(harness=Harness.PI)))
+    assert t.state is TaskState.SUCCEEDED, t.error
+    assert adapter.launches[0].skill_dirs == (Path(t.worktree_path) / ".agents" / "skills",)
+
+
+async def test_pi_task_with_protection_fails_closed_without_the_guard(env, monkeypatch, tmp_path):
+    """Pi has no permission system: while prod protection is on and the guard extension is missing,
+    the worker must not start."""
+    import bridge.runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "PI_GUARD_PATH", tmp_path / "missing-guard.ts")
+    svc, adapter = env.service(["ok"])
+    t = await finish(svc, await svc.submit(env.spec(harness=Harness.PI)))
+    assert t.state is TaskState.FAILED and t.error.kind is ErrorKind.SETUP_FAILED
+    assert "guard" in t.error.message and adapter.launches == []
+
+
+def _fake_guard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import bridge.runner as runner_mod
+
+    guard = tmp_path / "bridge-guard.ts"
+    guard.write_text("export default function () {}\n")
+    monkeypatch.setattr(runner_mod, "PI_GUARD_PATH", guard)
+
+
+async def test_pi_task_with_protection_writes_the_guard_policy(env, monkeypatch, tmp_path):
+    """The policy is compiled from the same deny rules as the other harnesses (Claude's
+    permissions.deny plus the configured cursor_deny), written before launch and protected."""
+    from bridge import paths
+
+    _fake_guard(monkeypatch, tmp_path)
+    env.config.cursor_deny = [*env.config.cursor_deny, "Mcp(acme-ops:*)", "Shell(terraform apply)"]
+    env.config.extra_write_paths = [str(tmp_path / "extra")]
+    svc, adapter = env.service(["ok"])
+    t = await finish(svc, await svc.submit(env.spec(harness=Harness.PI)))
+    assert t.state is TaskState.SUCCEEDED, t.error
+    run = paths.task_runtime_dir(t.id)
+    policy_path = run / "pi-policy.json"
+    assert adapter.launches[0].policy_path == policy_path
+    policy = json.loads(adapter.runtime_seen[0]["pi-policy.json"])
+    assert policy["version"] == 1
+    sources = {r["source"] for r in policy["shell"]["rules"] + policy["tools"]["rules"]}
+    assert {"Bash(git push *)", "mcp__*__*merge_pull_request*", "Mcp(acme-ops:*)", "Shell(terraform apply)"} <= sources
+    acme = {"regex": "^mcp__acme_ops__.*$", "reason": "deny_rule", "source": "Mcp(acme-ops:*)"}
+    assert acme in policy["tools"]["rules"]
+    assert policy["writes"]["roots"] == [
+        os.path.realpath(t.worktree_path),
+        os.path.realpath(t.docs_path),
+        sandbox.user_temp_dir(),
+        os.path.realpath(tmp_path / "extra"),
+    ]
+    assert {os.path.realpath(policy_path), os.path.realpath(run / "pi-agent" / "mcp.json")} <= set(
+        policy["writes"]["protected"]
+    )
+    assert all(policy_path in kw["protected_files"] for kw in env.profiles)
+
+
+async def test_pi_policy_rewritten_before_every_launch(env, monkeypatch, tmp_path):
+    """B-1 for the guard policy: a worker that got hold of it can't carry a change into the resume."""
+    from bridge import paths
+
+    _fake_guard(monkeypatch, tmp_path)
+
+    def tamper(task_id: str) -> None:
+        (paths.task_runtime_dir(task_id) / "pi-policy.json").write_text('{"version": 1, "rules": []}')
+
+    env.git.on_check_rebased = tamper
+    env.git.rebased = [(False, "not rebased"), (True, "ok")]
+    svc, adapter = env.service(["ok", "ok"])
+    t = await finish(svc, await svc.submit(env.spec(harness=Harness.PI)))
+    assert t.state is TaskState.SUCCEEDED, t.error
+    first, second = (seen["pi-policy.json"] for seen in adapter.runtime_seen)
+    assert first == second and json.loads(first)["shell"]["rules"]
+
+
+async def test_pi_task_fails_closed_on_a_rule_the_guard_cant_enforce(env, monkeypatch, tmp_path):
+    _fake_guard(monkeypatch, tmp_path)
+    env.config.cursor_deny = [*env.config.cursor_deny, "Read(**/.env)"]
+    svc, adapter = env.service(["ok"])
+    t = await finish(svc, await svc.submit(env.spec(harness=Harness.PI)))
+    assert t.state is TaskState.FAILED and t.error.kind is ErrorKind.SETUP_FAILED
+    assert "Read(**/.env)" in t.error.message and adapter.launches == []
+
+
+async def test_stateful_adapter_gets_a_fresh_copy_per_run(env):
+    """for_run(): one copy per worker process, used for parsing, checks and exit classification."""
+    env.git.rebased = [(False, "not rebased"), (True, "ok")]
+    svc, adapter = env.service(["ok", "ok"])
+    copies: list[FakeAdapter] = []
+
+    def for_run() -> FakeAdapter:
+        fresh = FakeAdapter(adapter.script, adapter.modes)
+        fresh.launches = adapter.launches
+        fresh.runtime_seen = adapter.runtime_seen
+        copies.append(fresh)
+        return fresh
+
+    adapter.for_run = for_run  # type: ignore[attr-defined]
+    t = await finish(svc, await svc.submit(env.spec()))
+    assert t.state is TaskState.SUCCEEDED, t.error
+    assert len(copies) == 2 and copies[0] is not copies[1]  # first run and the rebase resume
+
+
+async def test_adapter_log_line_trims_the_log_but_every_line_is_parsed(env):
+    from bridge import paths
+
+    svc, adapter = env.service(["ok"])
+    adapter.log_line = lambda line: None if '"init"' in line else line.replace('"result"', '"result" ')  # type: ignore[attr-defined]
+    t = await finish(svc, await svc.submit(env.spec()))
+    assert t.state is TaskState.SUCCEEDED, t.error
+    assert t.session_id == "sess-1"  # the init line was parsed even though it wasn't logged
+    logged = paths.task_log_file(t.id).read_text()
+    assert '"init"' not in logged and '"result" ' in logged

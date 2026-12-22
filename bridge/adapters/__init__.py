@@ -13,4 +13,8 @@ def get_adapter(harness: Harness, *, binary: str | None = None):
         from bridge.adapters.cursor import CursorAdapter
 
         return CursorAdapter(binary=binary or "agent")
+    if harness is Harness.PI:
+        from bridge.adapters.pi import PiAdapter
+
+        return PiAdapter(binary=binary or "pi")
     raise ValueError(f"unknown harness {harness!r}")

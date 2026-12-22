@@ -10,7 +10,7 @@ from typing import Any
 from rich.console import Console
 from textual.widgets import DataTable, Static
 
-from bridge.tui.app import BridgeApp, ConfirmCancel, DetailScreen, MainScreen
+from bridge.tui.app import BridgeApp, ConfirmCancel, DetailScreen, MainScreen, harness_label
 from bridge.tui.client import NotFound, ServerUnavailable
 from bridge.tui.render import STATE_COLOURS
 
@@ -139,6 +139,7 @@ async def test_rows_render_with_state_badges():
             assert badge.plain.strip() == state.replace("_", " ")
             assert STATE_COLOURS[state] in str(badge.style)
         assert cell(app, "t-1", "title").plain == "Do a thing"
+        assert cell(app, "t-1", "harness").plain == "Cursor"
         assert cell(app, "t-1", "repo").plain == "repo"
         assert cell(app, "t-1", "last").plain == "Started"
         assert cell(app, "t-1", "entries").plain == "1"
@@ -432,3 +433,9 @@ async def test_run_entry_point_builds_app(monkeypatch):
     monkeypatch.setattr(app_module.BridgeApp, "run", fake_run)
     assert tui.run(base_url="http://127.0.0.1:7878/", token="tok", show_all=True) == 0
     assert seen == {"base_url": "http://127.0.0.1:7878", "show_all": True}
+
+
+def test_harness_labels():
+    assert [harness_label(h) for h in ("claude-code", "cursor", "pi")] == ["Claude Code", "Cursor", "Pi"]
+    assert harness_label("future-cli") == "future-cli"
+    assert harness_label(None) == ""

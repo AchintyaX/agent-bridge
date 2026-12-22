@@ -268,7 +268,7 @@ def _short_args(args: Any, secrets_: Iterable[str] = ()) -> str:
 
 def activity_item(event: WorkerEvent, secrets_: Iterable[str] = ()) -> dict[str, Any] | None:
     """One dashboard activity line for a parsed worker event (secrets redacted before clipping);
-    None for `other` events."""
+    None for `other` events and for tools that completed fine (their start line says enough)."""
     d = event.data
     item: dict[str, Any] = {"kind": event.kind}
     match event.kind:
@@ -277,11 +277,16 @@ def activity_item(event: WorkerEvent, secrets_: Iterable[str] = ()) -> dict[str,
         case "tool_started":
             text = f"{_tool_name(d.get('name')) or 'tool'} {_short_args(d.get('args'), secrets_)}"
         case "tool_completed":
-            text = f"{_tool_name(d.get('name')) or 'tool'} {'ok' if d.get('ok') else 'failed'}"
+            if d.get("ok"):
+                return None  # the tool_started line already shows the call; only failures add news
+            why = d.get("error")
+            text = f"{_tool_name(d.get('name')) or 'tool'} failed" + (f": {why}" if why else "")
         case "result":
             is_error = bool(d.get("is_error"))
             text = d.get("text") or ("error" if is_error else "done")
             item["error"] = is_error
+        case "notice":
+            text = d.get("text") or ""
         case "init":
             bits = []
             if d.get("model"):

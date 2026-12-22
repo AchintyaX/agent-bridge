@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -201,3 +202,86 @@ def test_worktree_mcp(tmp_path):
     before = p.read_text()
     assert hc.write_cursor_worktree_mcp(repo, {"other": {"url": "https://example.com/2"}}) is None
     assert p.read_text() == before
+
+
+# ---------------------------------------------------------------- Pi
+
+
+def _fake_pi(tmp_path: Path) -> Path:
+    agent = tmp_path / "home" / ".pi" / "agent"
+    (agent / "skills" / "mine").mkdir(parents=True)
+    (agent / "bin").mkdir()
+    (agent / "extensions").mkdir()
+    (agent / "auth.json").write_text('{"openrouter": {"type": "api_key", "key": "secret"}}')
+    (agent / "models-store.json").write_text('{"catalog": 1}')
+    (agent / "settings.json").write_text(json.dumps({
+        "defaultProvider": "openrouter", "defaultModel": "qwen/qwen4-35b-a3b",
+        "packages": ["npm:something"], "extensions": ["/x.ts"], "sessionDir": "/tmp/s",
+        "defaultProjectTrust": "always",
+    }))
+    (agent / "mcp.json").write_text(json.dumps({"mcpServers": {
+        "docs": {"url": "https://example.com/mcp"},
+        "bridge": {"url": "http://127.0.0.1:1/mcp", "headers": {"Authorization": "Bearer old"}},
+    }}))
+    return agent
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_pi_agent_dir_from_user_config(tmp_path):
+    agent = _fake_pi(tmp_path)
+    before = _snapshot(agent)
+    dest = tmp_path / "run" / "pi-agent"
+    entry = hc.pi_bridge_mcp_entry("http://127.0.0.1:7878/mcp", "tok")
+    hc.build_pi_agent_dir(dest, bridge_mcp=entry, user_pi_dir=agent)
+
+    for name in ("auth.json", "skills", "bin"):
+        assert (dest / name).is_symlink() and (dest / name).resolve() == (agent / name).resolve()
+    assert not (dest / "mcp-auth.json").exists()  # only linked when the user has one
+    assert not (dest / "extensions").exists()
+    assert not (dest / "models-store.json").is_symlink()  # a copy: Pi locks it
+    assert (dest / "models-store.json").read_text() == '{"catalog": 1}'
+
+    settings = json.loads((dest / "settings.json").read_text())
+    assert settings == {
+        "defaultProvider": "openrouter", "defaultModel": "qwen/qwen4-35b-a3b",
+        "defaultProjectTrust": "never", "quietStartup": True,
+    }  # fmt: skip
+    mcp = json.loads((dest / "mcp.json").read_text())
+    assert mcp["mcpServers"]["docs"] == {"url": "https://example.com/mcp"}
+    assert mcp["mcpServers"]["bridge"] == {
+        "url": "http://127.0.0.1:7878/mcp",
+        "exposure": "direct",
+        "headers": {"Authorization": "Bearer tok", "X-Bridge-Task": "${BRIDGE_TASK_TOKEN}"},
+    }
+    assert (dest / "mcp.json").stat().st_mode & 0o777 == 0o600
+    assert _snapshot(agent) == before  # the user's files are untouched
+
+
+def test_pi_agent_dir_rebuild_drops_worker_changes_and_links(tmp_path):
+    agent = _fake_pi(tmp_path)
+    dest = tmp_path / "run" / "pi-agent"
+    hc.build_pi_agent_dir(dest, bridge_mcp=None, user_pi_dir=agent)
+    assert "bridge" not in json.loads((dest / "mcp.json").read_text())["mcpServers"]
+    (dest / "trust.json").write_text("{}")
+    (dest / "planted").symlink_to(agent / "extensions")
+    hc.build_pi_agent_dir(dest, bridge_mcp=None, user_pi_dir=agent)
+    assert not (dest / "trust.json").exists() and not (dest / "planted").exists()
+    assert (agent / "extensions").is_dir()  # the link was removed, not followed
+
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    shutil.rmtree(dest)
+    dest.symlink_to(target)  # a worker swapped the folder for a link
+    hc.build_pi_agent_dir(dest, bridge_mcp=None, user_pi_dir=agent)
+    assert dest.is_dir() and not dest.is_symlink() and list(target.iterdir()) == []
+
+
+def test_pi_agent_dir_without_user_pi(tmp_path):
+    dest = tmp_path / "pi-agent"
+    hc.build_pi_agent_dir(dest, bridge_mcp=None, user_pi_dir=tmp_path / "missing")
+    assert json.loads((dest / "settings.json").read_text()) == {"defaultProjectTrust": "never", "quietStartup": True}
+    assert json.loads((dest / "mcp.json").read_text()) == {"mcpServers": {}}
+    assert sorted(p.name for p in dest.iterdir()) == ["mcp.json", "settings.json"]

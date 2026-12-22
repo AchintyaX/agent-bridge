@@ -12,6 +12,7 @@ from typing import Any
 class Harness(StrEnum):
     CLAUDE = "claude-code"
     CURSOR = "cursor"
+    PI = "pi"
 
 
 class TaskState(StrEnum):
@@ -226,8 +227,9 @@ class WorkerEvent:
       "init"           data: {"session_id", "permission_mode", "model", "mcp_servers": [...]}
       "text"           data: {"text"}
       "tool_started"   data: {"id", "name", "args"}
-      "tool_completed" data: {"id", "name", "ok": bool}
+      "tool_completed" data: {"id", "name", "ok": bool, optional "error": why it failed}
       "result"         data: {"text", "is_error": bool, "session_id"}
+      "notice"         data: {"text"}  (worth showing, e.g. a provider retry; changes nothing)
       "other"          data: raw object
     """
 

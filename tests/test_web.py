@@ -159,3 +159,15 @@ def test_app_uses_contract_endpoints_and_csrf_header() -> None:
         assert path in js, path
     assert '"X-Bridge-Csrf": "1"' in js
     assert 'credentials: "same-origin"' in js
+
+
+def test_app_js_names_every_harness() -> None:
+    """The dashboard shows readable names for every harness the task spec accepts."""
+    from bridge.models import Harness
+
+    js = _read("app.js")
+    m = re.search(r"const HARNESS_LABELS = \{([^}]*)\}", js)
+    assert m, "HARNESS_LABELS missing"
+    keys = set(re.findall(r'"?([a-z-]+)"?\s*:', m.group(1)))
+    assert keys == {h.value for h in Harness}
+    assert "harnessLabel(t.harness)" in js and "harnessLabel(spec.harness)" in js

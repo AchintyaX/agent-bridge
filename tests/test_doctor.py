@@ -83,7 +83,11 @@ def by_name(checks: list[doctor.Check]) -> dict[str, doctor.Check]:
 def test_all_green(fake, capsys):
     checks = doctor.run_checks()
     assert doctor.failed(checks) == []
-    assert all(c.ok for c in checks), [c for c in checks if not c.ok]
+    # Pi is optional: this machine has none, which is only a warning.
+    not_ok = {c.name for c in checks if not c.ok}
+    assert not_ok == {"Pi coding agent", "Pi MCP entry"}, [c for c in checks if not c.ok]
+    assert all(c.warning for c in checks if not c.ok)
+    assert "Pi skills" not in by_name(checks)
     c = by_name(checks)
     assert "2.1.0 (Claude Code)" in c["Claude Code CLI"].detail
     assert "2026.01.01" in c["Cursor Agent CLI"].detail
@@ -213,3 +217,139 @@ def test_run_handles_missing_binary_and_timeout(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", raise_timeout)
     assert doctor._run(["slow"]).returncode == 124
+
+
+# --- Pi (optional harness) ---------------------------------------------------------------------
+
+PI_URL = "http://127.0.0.1:7878/mcp"
+PI_AUTH = ("/x/pi", "auth", "check", "--provider", "openrouter", "--json", "--no-refresh")
+
+
+@pytest.fixture
+def pi(fake, monkeypatch) -> Fake:
+    """The fake machine plus a fully set-up Pi."""
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    fake.which.update({"pi": "/x/pi", "node": "/x/node"})
+    fake.results.update(
+        {
+            ("/x/pi", "--version"): (0, "1.11.0\n"),
+            ("/x/node", "--version"): (0, "v26.13.1\n"),
+            PI_AUTH: (0, '{"status":"ready","provider":"openrouter","authType":"oauth"}\n'),
+        }
+    )
+    agent = Path.home() / ".pi/agent"
+    (agent / "skills/bridge-delegate").mkdir(parents=True)
+    (agent / "skills/bridge-delegate/.bridge-version").write_text(bridge.__version__ + "\n")
+    (agent / "settings.json").write_text(json.dumps({"defaultProvider": "openrouter", "defaultModel": "m"}))
+    entry = {"url": PI_URL, "exposure": "direct", "headers": {"Authorization": "Bearer tok"}}
+    (agent / "mcp.json").write_text(json.dumps({"mcpServers": {"bridge": entry}}))
+    return fake
+
+
+def test_pi_all_green(pi):
+    checks = doctor.run_checks()
+    assert all(c.ok for c in checks), [c for c in checks if not c.ok]
+    c = by_name(checks)
+    assert c["Pi coding agent"].detail == "pi 1.11.0; openrouter ready"
+    assert "Pi coding agent" in c["At least one harness usable"].detail
+    assert "Pi version" not in c
+    assert c["Pi skills"].ok
+    assert list(PI_AUTH) in pi.calls  # --no-refresh: doctor never writes ~/.pi/agent
+
+
+def test_pi_logged_out_is_warning_while_others_work(pi):
+    pi.results[PI_AUTH] = (1, '{"status":"not_ready","provider":"openrouter","reason":"no_credentials"}\n')
+    checks = doctor.run_checks()
+    c = by_name(checks)["Pi coding agent"]
+    assert not c.ok and c.warning
+    assert "not_ready (no_credentials)" in c.detail
+    assert c.fix == "pi auth login openrouter"
+    assert doctor.failed(checks) == []
+
+
+def test_pi_alone_is_enough(pi):
+    del pi.which["claude"], pi.which["agent"]
+    c = by_name(doctor.run_checks())
+    assert c["At least one harness usable"].ok
+    assert c["At least one harness usable"].detail == "Pi coding agent"
+    assert c["Claude Code CLI"].warning and c["Cursor Agent CLI"].warning
+
+
+def test_pi_broken_and_nothing_else_fails(pi):
+    del pi.which["claude"], pi.which["agent"]
+    pi.results[PI_AUTH] = (2, '{"status":"invalid","provider":"openrouter"}\n')
+    checks = doctor.run_checks()
+    c = by_name(checks)
+    assert not c["At least one harness usable"].ok
+    assert not c["Pi coding agent"].warning
+    assert c["Pi coding agent"] in doctor.failed(checks)
+
+
+def test_pi_old_node(pi):
+    pi.results[("/x/node", "--version")] = (0, "v20.11.0\n")
+    c = by_name(doctor.run_checks())["Pi coding agent"]
+    assert not c.ok and "Node 20.11.0" in c.detail and "22.19" in c.fix
+
+
+def test_pi_prefers_its_own_node(pi, monkeypatch, tmp_path):
+    own = tmp_path / "data/pi-node/current/bin/node"
+    own.parent.mkdir(parents=True)
+    own.write_text("#!/bin/sh\n")
+    own.chmod(0o755)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    pi.results[(str(own), "--version")] = (0, "v22.19.0\n")
+    pi.results[("/x/node", "--version")] = (0, "v18.0.0\n")
+    assert by_name(doctor.run_checks())["Pi coding agent"].ok
+
+
+def test_pi_untested_version_is_a_warning(pi):
+    pi.results[("/x/pi", "--version")] = (0, "2.0.1\n")
+    checks = doctor.run_checks()
+    c = by_name(checks)
+    assert c["Pi coding agent"].ok
+    assert not c["Pi version"].ok and c["Pi version"].warning
+    assert "2.0.1" in c["Pi version"].detail
+    assert doctor.failed(checks) == []
+
+
+def test_pi_model_from_bridge_config(pi, monkeypatch):
+    monkeypatch.setattr(config, "load_config", lambda path=None: config.Config(pi_model="anthropic/x"))
+    argv = ("/x/pi", "auth", "check", "--model", "anthropic/x", "--json", "--no-refresh")
+    pi.results[argv] = (0, '{"status":"ready","provider":"anthropic"}\n')
+    assert by_name(doctor.run_checks())["Pi coding agent"].detail == "pi 1.11.0; anthropic ready"
+
+
+def test_pi_without_default_model(pi):
+    (Path.home() / ".pi/agent/settings.json").write_text("{}")
+    c = by_name(doctor.run_checks())["Pi coding agent"]
+    assert not c.ok and "no default model" in c.detail and "pi_model" in c.fix
+
+
+@pytest.mark.parametrize(
+    ("entry", "why"),
+    [
+        (None, "no `bridge` server"),
+        ({"url": "http://127.0.0.1:1/mcp", "exposure": "direct"}, "points at"),
+        ({"url": PI_URL}, "exposure: direct"),
+        ({"url": PI_URL, "exposure": "direct", "headers": {"X-Bridge-Task": "${BRIDGE_TASK_TOKEN}"}}, "X-Bridge-Task"),
+    ],
+)
+def test_pi_mcp_entry_problems(pi, entry, why):
+    servers = {"bridge": entry} if entry else {}
+    (Path.home() / ".pi/agent/mcp.json").write_text(json.dumps({"mcpServers": servers}))
+    c = by_name(doctor.run_checks())["Pi MCP entry"]
+    assert not c.ok and not c.warning and why in c.detail and c.fix == "bridge setup"
+
+
+def test_pi_mcp_file_missing_or_garbage(pi):
+    f = Path.home() / ".pi/agent/mcp.json"
+    f.write_text("garbage")
+    assert "unreadable" in by_name(doctor.run_checks())["Pi MCP entry"].detail
+    f.unlink()
+    assert "missing" in by_name(doctor.run_checks())["Pi MCP entry"].detail
+
+
+def test_pi_skills_out_of_date(pi):
+    (Path.home() / ".pi/agent/skills/bridge-delegate/.bridge-version").write_text("0.0.1\n")
+    c = by_name(doctor.run_checks())["Pi skills"]
+    assert not c.ok and "0.0.1" in c.detail

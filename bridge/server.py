@@ -249,7 +249,7 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
     )
     async def submit_task(
         harness: Annotated[
-            Literal["claude-code", "cursor"], Field(description="Which coding agent does the work.")
+            Literal["claude-code", "cursor", "pi"], Field(description="Which coding agent does the work.")
         ],
         description: Annotated[str, Field(description="What to do, with all needed context.")],
         success_criteria: Annotated[

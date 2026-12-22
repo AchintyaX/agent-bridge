@@ -987,9 +987,16 @@ td details pre {
   overflow-wrap: anywhere;
   color: var(--text);
 }
-.log li.k-tool_started .log-text,
-.log li.k-tool_completed .log-text {
+.log li.k-tool_started .log-text {
   color: var(--muted);
+}
+.log li.k-tool_completed .log-kind,
+.log li.k-tool_completed .log-text {
+  color: var(--s-failed);
+}
+.log li.k-notice .log-kind,
+.log li.k-notice .log-text {
+  color: var(--s-needs);
 }
 .log li.k-result .log-text,
 .log li.k-init .log-text {

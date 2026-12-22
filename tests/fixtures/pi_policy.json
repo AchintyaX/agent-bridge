@@ -1,0 +1,1966 @@
+{
+  "version": 1,
+  "reasons": {
+    "git_push": "Bridge: git push is not allowed. Commit locally only; Bridge merges the work and never pushes.",
+    "merge_request": "Bridge: approving or merging pull/merge requests is not allowed in a Bridge worker. Leave that to a person.",
+    "kubernetes": "Bridge: changing Kubernetes or Helm resources is not allowed in a Bridge worker (prod protection). Read-only calls are fine.",
+    "deny_rule": "Bridge: this call matches a prod-protection deny rule in Bridge's config.",
+    "write_outside": "Bridge: this task may only write files inside its worktree and docs folder (and the temp folder).",
+    "write_protected": "Bridge: this file belongs to Bridge and is read-only for workers."
+  },
+  "shell": {
+    "tools": [
+      "bash"
+    ],
+    "continuation": "\\\\\\r?\\n",
+    "splits": [
+      "[;&|\\r\\n`()]",
+      "[;&|\\r\\n`()'\"{}]"
+    ],
+    "strip": [
+      "^!\\s*",
+      "^[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+",
+      "^(?:sudo|doas|env|nohup|time|exec|command|builtin|eval|xargs|stdbuf|caffeinate|then|do|else|if|while|until)(?:\\s+-\\S+)*\\s+",
+      "^timeout(?:\\s+-\\S+)*\\s+\\S+\\s+",
+      "^nice(?:\\s+-n\\s*-?\\d+|\\s+-\\d+)?\\s+",
+      "^\\S*/(?=\\S)"
+    ],
+    "rules": [
+      {
+        "regex": "^git\\s+push(?:\\s.*)?$",
+        "reason": "git_push",
+        "source": "Bash(git push *)"
+      },
+      {
+        "regex": "^git\\s+-.*\\s+push$",
+        "reason": "git_push",
+        "source": "Bash(git -* push)"
+      },
+      {
+        "regex": "^git\\s+-.*\\s+push(?:\\s.*)?$",
+        "reason": "git_push",
+        "source": "Bash(git -* push *)"
+      },
+      {
+        "regex": "^gh\\s+pr\\s+merge(?:\\s.*)?$",
+        "reason": "merge_request",
+        "source": "Bash(gh pr merge *)"
+      },
+      {
+        "regex": "^gh\\s+pr\\s+review\\s+.*--approve.*$",
+        "reason": "merge_request",
+        "source": "Bash(gh pr review *--approve*)"
+      },
+      {
+        "regex": "^gh\\s+pr\\s+review\\s+.*\\s+-a.*$",
+        "reason": "merge_request",
+        "source": "Bash(gh pr review * -a*)"
+      },
+      {
+        "regex": "^gh\\s+pr\\s+review\\s+-a.*$",
+        "reason": "merge_request",
+        "source": "Bash(gh pr review -a*)"
+      },
+      {
+        "regex": "^glab\\s+mr\\s+merge(?:\\s.*)?$",
+        "reason": "merge_request",
+        "source": "Bash(glab mr merge *)"
+      },
+      {
+        "regex": "^glab\\s+mr\\s+accept(?:\\s.*)?$",
+        "reason": "merge_request",
+        "source": "Bash(glab mr accept *)"
+      },
+      {
+        "regex": "^glab\\s+mr\\s+approve(?:\\s.*)?$",
+        "reason": "merge_request",
+        "source": "Bash(glab mr approve *)"
+      },
+      {
+        "regex": "^kubectl\\s+apply(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl apply *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+apply(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* apply *)"
+      },
+      {
+        "regex": "^kubectl\\s+create(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl create *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+create(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* create *)"
+      },
+      {
+        "regex": "^kubectl\\s+delete(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl delete *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+delete(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* delete *)"
+      },
+      {
+        "regex": "^kubectl\\s+patch(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl patch *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+patch(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* patch *)"
+      },
+      {
+        "regex": "^kubectl\\s+edit(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl edit *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+edit(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* edit *)"
+      },
+      {
+        "regex": "^kubectl\\s+replace(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl replace *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+replace(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* replace *)"
+      },
+      {
+        "regex": "^kubectl\\s+scale(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl scale *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+scale(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* scale *)"
+      },
+      {
+        "regex": "^kubectl\\s+exec(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl exec *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+exec(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* exec *)"
+      },
+      {
+        "regex": "^kubectl\\s+drain(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl drain *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+drain(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* drain *)"
+      },
+      {
+        "regex": "^kubectl\\s+cordon(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl cordon *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+cordon(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* cordon *)"
+      },
+      {
+        "regex": "^kubectl\\s+uncordon(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl uncordon *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+uncordon(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* uncordon *)"
+      },
+      {
+        "regex": "^kubectl\\s+taint(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl taint *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+taint(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* taint *)"
+      },
+      {
+        "regex": "^kubectl\\s+set(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl set *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+set(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* set *)"
+      },
+      {
+        "regex": "^kubectl\\s+label(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl label *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+label(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* label *)"
+      },
+      {
+        "regex": "^kubectl\\s+annotate(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl annotate *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+annotate(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* annotate *)"
+      },
+      {
+        "regex": "^kubectl\\s+autoscale(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl autoscale *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+autoscale(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* autoscale *)"
+      },
+      {
+        "regex": "^kubectl\\s+expose(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl expose *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+expose(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* expose *)"
+      },
+      {
+        "regex": "^kubectl\\s+run(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl run *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+run(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* run *)"
+      },
+      {
+        "regex": "^kubectl\\s+rollout\\s+restart(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl rollout restart *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+rollout\\s+restart(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* rollout restart *)"
+      },
+      {
+        "regex": "^kubectl\\s+rollout\\s+undo(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl rollout undo *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+rollout\\s+undo(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* rollout undo *)"
+      },
+      {
+        "regex": "^kubectl\\s+rollout\\s+pause(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl rollout pause *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+rollout\\s+pause(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* rollout pause *)"
+      },
+      {
+        "regex": "^kubectl\\s+rollout\\s+resume(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl rollout resume *)"
+      },
+      {
+        "regex": "^kubectl\\s+-.*\\s+rollout\\s+resume(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(kubectl -* rollout resume *)"
+      },
+      {
+        "regex": "^helm\\s+install(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(helm install *)"
+      },
+      {
+        "regex": "^helm\\s+-.*\\s+install(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(helm -* install *)"
+      },
+      {
+        "regex": "^helm\\s+upgrade(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(helm upgrade *)"
+      },
+      {
+        "regex": "^helm\\s+-.*\\s+upgrade(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(helm -* upgrade *)"
+      },
+      {
+        "regex": "^helm\\s+uninstall(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(helm uninstall *)"
+      },
+      {
+        "regex": "^helm\\s+-.*\\s+uninstall(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(helm -* uninstall *)"
+      },
+      {
+        "regex": "^helm\\s+delete(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(helm delete *)"
+      },
+      {
+        "regex": "^helm\\s+-.*\\s+delete(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(helm -* delete *)"
+      },
+      {
+        "regex": "^helm\\s+rollback(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(helm rollback *)"
+      },
+      {
+        "regex": "^helm\\s+-.*\\s+rollback(?:\\s.*)?$",
+        "reason": "kubernetes",
+        "source": "Bash(helm -* rollback *)"
+      }
+    ]
+  },
+  "tools": {
+    "rules": [
+      {
+        "regex": "^mcp__.*__.*approve_merge_request.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*approve_merge_request*"
+      },
+      {
+        "regex": "^mcp__.*__.*approve_pull_request.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*approve_pull_request*"
+      },
+      {
+        "regex": "^mcp__.*__.*approve_mr.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*approve_mr*"
+      },
+      {
+        "regex": "^mcp__.*__.*approve_pr.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*approve_pr*"
+      },
+      {
+        "regex": "^mcp__.*__.*merge_merge_request.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*merge_merge_request*"
+      },
+      {
+        "regex": "^mcp__.*__.*accept_merge_request.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*accept_merge_request*"
+      },
+      {
+        "regex": "^mcp__.*__.*merge_pull_request.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*merge_pull_request*"
+      },
+      {
+        "regex": "^mcp__.*__.*merge_mr.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*merge_mr*"
+      },
+      {
+        "regex": "^mcp__.*__.*merge_pr.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*merge_pr*"
+      },
+      {
+        "regex": "^mcp__.*__.*submit.*pull_request_review.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*submit*pull_request_review*"
+      },
+      {
+        "regex": "^mcp__.*__.*create.*pull_request_review.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*create*pull_request_review*"
+      },
+      {
+        "regex": "^mcp__.*__.*pull_request_review_write.*$",
+        "reason": "merge_request",
+        "source": "mcp__*__*pull_request_review_write*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*apply.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*apply*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*apply.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*apply*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*apply.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*apply*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*apply.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*apply*"
+      },
+      {
+        "regex": "^mcp__.*__.*apply.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*apply*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*apply.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*apply*"
+      },
+      {
+        "regex": "^mcp__.*__.*apply.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*apply*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*apply.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*apply*"
+      },
+      {
+        "regex": "^mcp__.*__.*apply.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*apply*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*apply.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*apply*"
+      },
+      {
+        "regex": "^mcp__.*__.*apply.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*apply*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*apply.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*apply*"
+      },
+      {
+        "regex": "^mcp__.*__.*apply.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*apply*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*apply.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*apply*"
+      },
+      {
+        "regex": "^mcp__.*__.*apply.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*apply*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*apply.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*apply*"
+      },
+      {
+        "regex": "^mcp__.*__.*apply.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*apply*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*create.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*create*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*create.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*create*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*create.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*create*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*create.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*create*"
+      },
+      {
+        "regex": "^mcp__.*__.*create.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*create*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*create.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*create*"
+      },
+      {
+        "regex": "^mcp__.*__.*create.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*create*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*create.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*create*"
+      },
+      {
+        "regex": "^mcp__.*__.*create.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*create*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*create.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*create*"
+      },
+      {
+        "regex": "^mcp__.*__.*create.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*create*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*create.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*create*"
+      },
+      {
+        "regex": "^mcp__.*__.*create.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*create*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*create.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*create*"
+      },
+      {
+        "regex": "^mcp__.*__.*create.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*create*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*create.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*create*"
+      },
+      {
+        "regex": "^mcp__.*__.*create.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*create*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*update.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*update*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*update.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*update*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*update.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*update*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*update.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*update*"
+      },
+      {
+        "regex": "^mcp__.*__.*update.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*update*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*update.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*update*"
+      },
+      {
+        "regex": "^mcp__.*__.*update.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*update*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*update.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*update*"
+      },
+      {
+        "regex": "^mcp__.*__.*update.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*update*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*update.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*update*"
+      },
+      {
+        "regex": "^mcp__.*__.*update.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*update*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*update.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*update*"
+      },
+      {
+        "regex": "^mcp__.*__.*update.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*update*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*update.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*update*"
+      },
+      {
+        "regex": "^mcp__.*__.*update.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*update*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*update.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*update*"
+      },
+      {
+        "regex": "^mcp__.*__.*update.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*update*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*patch.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*patch*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*patch.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*patch*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*patch.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*patch*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*patch.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*patch*"
+      },
+      {
+        "regex": "^mcp__.*__.*patch.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*patch*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*patch.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*patch*"
+      },
+      {
+        "regex": "^mcp__.*__.*patch.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*patch*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*patch.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*patch*"
+      },
+      {
+        "regex": "^mcp__.*__.*patch.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*patch*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*patch.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*patch*"
+      },
+      {
+        "regex": "^mcp__.*__.*patch.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*patch*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*patch.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*patch*"
+      },
+      {
+        "regex": "^mcp__.*__.*patch.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*patch*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*patch.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*patch*"
+      },
+      {
+        "regex": "^mcp__.*__.*patch.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*patch*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*patch.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*patch*"
+      },
+      {
+        "regex": "^mcp__.*__.*patch.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*patch*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*edit.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*edit*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*edit.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*edit*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*edit.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*edit*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*edit.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*edit*"
+      },
+      {
+        "regex": "^mcp__.*__.*edit.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*edit*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*edit.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*edit*"
+      },
+      {
+        "regex": "^mcp__.*__.*edit.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*edit*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*edit.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*edit*"
+      },
+      {
+        "regex": "^mcp__.*__.*edit.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*edit*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*edit.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*edit*"
+      },
+      {
+        "regex": "^mcp__.*__.*edit.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*edit*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*edit.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*edit*"
+      },
+      {
+        "regex": "^mcp__.*__.*edit.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*edit*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*edit.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*edit*"
+      },
+      {
+        "regex": "^mcp__.*__.*edit.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*edit*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*edit.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*edit*"
+      },
+      {
+        "regex": "^mcp__.*__.*edit.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*edit*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*replace.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*replace*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*replace.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*replace*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*replace.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*replace*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*replace.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*replace*"
+      },
+      {
+        "regex": "^mcp__.*__.*replace.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*replace*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*replace.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*replace*"
+      },
+      {
+        "regex": "^mcp__.*__.*replace.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*replace*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*replace.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*replace*"
+      },
+      {
+        "regex": "^mcp__.*__.*replace.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*replace*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*replace.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*replace*"
+      },
+      {
+        "regex": "^mcp__.*__.*replace.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*replace*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*replace.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*replace*"
+      },
+      {
+        "regex": "^mcp__.*__.*replace.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*replace*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*replace.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*replace*"
+      },
+      {
+        "regex": "^mcp__.*__.*replace.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*replace*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*replace.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*replace*"
+      },
+      {
+        "regex": "^mcp__.*__.*replace.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*replace*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*delete.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*delete*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*delete.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*delete*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*delete.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*delete*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*delete.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*delete*"
+      },
+      {
+        "regex": "^mcp__.*__.*delete.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*delete*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*delete.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*delete*"
+      },
+      {
+        "regex": "^mcp__.*__.*delete.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*delete*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*delete.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*delete*"
+      },
+      {
+        "regex": "^mcp__.*__.*delete.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*delete*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*delete.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*delete*"
+      },
+      {
+        "regex": "^mcp__.*__.*delete.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*delete*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*delete.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*delete*"
+      },
+      {
+        "regex": "^mcp__.*__.*delete.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*delete*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*delete.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*delete*"
+      },
+      {
+        "regex": "^mcp__.*__.*delete.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*delete*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*delete.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*delete*"
+      },
+      {
+        "regex": "^mcp__.*__.*delete.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*delete*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*scale.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*scale*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*scale.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*scale*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*scale.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*scale*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*scale.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*scale*"
+      },
+      {
+        "regex": "^mcp__.*__.*scale.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*scale*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*scale.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*scale*"
+      },
+      {
+        "regex": "^mcp__.*__.*scale.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*scale*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*scale.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*scale*"
+      },
+      {
+        "regex": "^mcp__.*__.*scale.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*scale*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*scale.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*scale*"
+      },
+      {
+        "regex": "^mcp__.*__.*scale.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*scale*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*scale.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*scale*"
+      },
+      {
+        "regex": "^mcp__.*__.*scale.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*scale*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*scale.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*scale*"
+      },
+      {
+        "regex": "^mcp__.*__.*scale.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*scale*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*scale.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*scale*"
+      },
+      {
+        "regex": "^mcp__.*__.*scale.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*scale*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*rollout.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*rollout*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*rollout.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*rollout*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*rollout.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*rollout*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*rollout.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*rollout*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollout.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollout*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*rollout.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*rollout*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollout.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollout*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*rollout.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*rollout*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollout.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollout*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*rollout.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*rollout*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollout.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollout*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*rollout.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*rollout*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollout.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollout*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*rollout.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*rollout*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollout.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollout*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*rollout.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*rollout*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollout.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollout*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*rollback.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*rollback*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*rollback.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*rollback*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*rollback.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*rollback*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*rollback.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*rollback*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollback.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollback*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*rollback.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*rollback*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollback.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollback*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*rollback.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*rollback*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollback.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollback*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*rollback.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*rollback*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollback.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollback*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*rollback.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*rollback*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollback.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollback*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*rollback.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*rollback*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollback.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollback*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*rollback.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*rollback*"
+      },
+      {
+        "regex": "^mcp__.*__.*rollback.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*rollback*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*restart.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*restart*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*restart.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*restart*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*restart.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*restart*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*restart.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*restart*"
+      },
+      {
+        "regex": "^mcp__.*__.*restart.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*restart*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*restart.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*restart*"
+      },
+      {
+        "regex": "^mcp__.*__.*restart.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*restart*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*restart.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*restart*"
+      },
+      {
+        "regex": "^mcp__.*__.*restart.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*restart*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*restart.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*restart*"
+      },
+      {
+        "regex": "^mcp__.*__.*restart.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*restart*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*restart.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*restart*"
+      },
+      {
+        "regex": "^mcp__.*__.*restart.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*restart*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*restart.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*restart*"
+      },
+      {
+        "regex": "^mcp__.*__.*restart.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*restart*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*restart.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*restart*"
+      },
+      {
+        "regex": "^mcp__.*__.*restart.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*restart*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*upgrade.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*upgrade*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*upgrade.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*upgrade*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*upgrade.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*upgrade*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*upgrade.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*upgrade*"
+      },
+      {
+        "regex": "^mcp__.*__.*upgrade.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*upgrade*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*upgrade.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*upgrade*"
+      },
+      {
+        "regex": "^mcp__.*__.*upgrade.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*upgrade*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*upgrade.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*upgrade*"
+      },
+      {
+        "regex": "^mcp__.*__.*upgrade.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*upgrade*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*upgrade.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*upgrade*"
+      },
+      {
+        "regex": "^mcp__.*__.*upgrade.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*upgrade*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*upgrade.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*upgrade*"
+      },
+      {
+        "regex": "^mcp__.*__.*upgrade.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*upgrade*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*upgrade.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*upgrade*"
+      },
+      {
+        "regex": "^mcp__.*__.*upgrade.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*upgrade*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*upgrade.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*upgrade*"
+      },
+      {
+        "regex": "^mcp__.*__.*upgrade.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*upgrade*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*install.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*install*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*install.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*install*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*install.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*install*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*install.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*install*"
+      },
+      {
+        "regex": "^mcp__.*__.*install.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*install*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*install.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*install*"
+      },
+      {
+        "regex": "^mcp__.*__.*install.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*install*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*install.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*install*"
+      },
+      {
+        "regex": "^mcp__.*__.*install.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*install*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*install.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*install*"
+      },
+      {
+        "regex": "^mcp__.*__.*install.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*install*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*install.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*install*"
+      },
+      {
+        "regex": "^mcp__.*__.*install.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*install*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*install.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*install*"
+      },
+      {
+        "regex": "^mcp__.*__.*install.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*install*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*install.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*install*"
+      },
+      {
+        "regex": "^mcp__.*__.*install.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*install*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*uninstall.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*uninstall*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*uninstall.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*uninstall*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*uninstall.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*uninstall*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*uninstall.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*uninstall*"
+      },
+      {
+        "regex": "^mcp__.*__.*uninstall.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*uninstall*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*uninstall.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*uninstall*"
+      },
+      {
+        "regex": "^mcp__.*__.*uninstall.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*uninstall*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*uninstall.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*uninstall*"
+      },
+      {
+        "regex": "^mcp__.*__.*uninstall.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*uninstall*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*uninstall.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*uninstall*"
+      },
+      {
+        "regex": "^mcp__.*__.*uninstall.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*uninstall*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*uninstall.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*uninstall*"
+      },
+      {
+        "regex": "^mcp__.*__.*uninstall.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*uninstall*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*uninstall.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*uninstall*"
+      },
+      {
+        "regex": "^mcp__.*__.*uninstall.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*uninstall*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*uninstall.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*uninstall*"
+      },
+      {
+        "regex": "^mcp__.*__.*uninstall.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*uninstall*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*exec.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*exec*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*exec.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*exec*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*exec.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*exec*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*exec.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*exec*"
+      },
+      {
+        "regex": "^mcp__.*__.*exec.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*exec*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*exec.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*exec*"
+      },
+      {
+        "regex": "^mcp__.*__.*exec.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*exec*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*exec.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*exec*"
+      },
+      {
+        "regex": "^mcp__.*__.*exec.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*exec*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*exec.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*exec*"
+      },
+      {
+        "regex": "^mcp__.*__.*exec.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*exec*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*exec.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*exec*"
+      },
+      {
+        "regex": "^mcp__.*__.*exec.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*exec*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*exec.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*exec*"
+      },
+      {
+        "regex": "^mcp__.*__.*exec.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*exec*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*exec.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*exec*"
+      },
+      {
+        "regex": "^mcp__.*__.*exec.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*exec*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*cordon.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*cordon*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*cordon.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*cordon*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*cordon.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*cordon*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*cordon.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*cordon*"
+      },
+      {
+        "regex": "^mcp__.*__.*cordon.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*cordon*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*cordon.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*cordon*"
+      },
+      {
+        "regex": "^mcp__.*__.*cordon.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*cordon*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*cordon.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*cordon*"
+      },
+      {
+        "regex": "^mcp__.*__.*cordon.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*cordon*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*cordon.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*cordon*"
+      },
+      {
+        "regex": "^mcp__.*__.*cordon.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*cordon*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*cordon.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*cordon*"
+      },
+      {
+        "regex": "^mcp__.*__.*cordon.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*cordon*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*cordon.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*cordon*"
+      },
+      {
+        "regex": "^mcp__.*__.*cordon.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*cordon*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*cordon.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*cordon*"
+      },
+      {
+        "regex": "^mcp__.*__.*cordon.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*cordon*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*drain.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*drain*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*drain.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*drain*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*drain.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*drain*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*drain.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*drain*"
+      },
+      {
+        "regex": "^mcp__.*__.*drain.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*drain*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*drain.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*drain*"
+      },
+      {
+        "regex": "^mcp__.*__.*drain.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*drain*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*drain.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*drain*"
+      },
+      {
+        "regex": "^mcp__.*__.*drain.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*drain*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*drain.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*drain*"
+      },
+      {
+        "regex": "^mcp__.*__.*drain.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*drain*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*drain.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*drain*"
+      },
+      {
+        "regex": "^mcp__.*__.*drain.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*drain*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*drain.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*drain*"
+      },
+      {
+        "regex": "^mcp__.*__.*drain.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*drain*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*drain.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*drain*"
+      },
+      {
+        "regex": "^mcp__.*__.*drain.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*drain*pod*"
+      },
+      {
+        "regex": "^mcp__.*k8s.*__.*evict.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*k8s*__*evict*"
+      },
+      {
+        "regex": "^mcp__.*kube.*__.*evict.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*kube*__*evict*"
+      },
+      {
+        "regex": "^mcp__.*helm.*__.*evict.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*helm*__*evict*"
+      },
+      {
+        "regex": "^mcp__.*__.*k8s.*evict.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*k8s*evict*"
+      },
+      {
+        "regex": "^mcp__.*__.*evict.*k8s.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*evict*k8s*"
+      },
+      {
+        "regex": "^mcp__.*__.*kube.*evict.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*kube*evict*"
+      },
+      {
+        "regex": "^mcp__.*__.*evict.*kube.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*evict*kube*"
+      },
+      {
+        "regex": "^mcp__.*__.*helm.*evict.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*helm*evict*"
+      },
+      {
+        "regex": "^mcp__.*__.*evict.*helm.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*evict*helm*"
+      },
+      {
+        "regex": "^mcp__.*__.*deployment.*evict.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*deployment*evict*"
+      },
+      {
+        "regex": "^mcp__.*__.*evict.*deployment.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*evict*deployment*"
+      },
+      {
+        "regex": "^mcp__.*__.*statefulset.*evict.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*statefulset*evict*"
+      },
+      {
+        "regex": "^mcp__.*__.*evict.*statefulset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*evict*statefulset*"
+      },
+      {
+        "regex": "^mcp__.*__.*daemonset.*evict.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*daemonset*evict*"
+      },
+      {
+        "regex": "^mcp__.*__.*evict.*daemonset.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*evict*daemonset*"
+      },
+      {
+        "regex": "^mcp__.*__.*pod.*evict.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*pod*evict*"
+      },
+      {
+        "regex": "^mcp__.*__.*evict.*pod.*$",
+        "reason": "kubernetes",
+        "source": "mcp__*__*evict*pod*"
+      }
+    ]
+  },
+  "writes": {
+    "tools": [
+      "write",
+      "edit"
+    ],
+    "roots": [
+      "/Users/me/.bridge/worktrees/t-fca595a6",
+      "/Users/me/.bridge/tasks/t-fca595a6",
+      "/private/var/folders/xx/abc/T"
+    ],
+    "protected": [
+      "/Users/me/.bridge/run/t-fca595a6/profile.sb",
+      "/Users/me/.bridge/run/t-fca595a6/claude-settings.json",
+      "/Users/me/.bridge/run/t-fca595a6/git-excludes",
+      "/Users/me/.bridge/run/t-fca595a6/worker.jsonl",
+      "/Users/me/.bridge/run/t-fca595a6/worker.stderr.log",
+      "/Users/me/.bridge/run/t-fca595a6/pi-agent/settings.json",
+      "/Users/me/.bridge/run/t-fca595a6/pi-agent/mcp.json",
+      "/Users/me/.bridge/run/t-fca595a6/pi-policy.json"
+    ]
+  }
+}

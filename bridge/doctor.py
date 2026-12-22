@@ -87,6 +87,24 @@ def cursor_mcp_file() -> Path:
     return cursor_dir() / "mcp.json"
 
 
+def pi_dir() -> Path:
+    """The user's Pi config folder. Bridge writes only mcp.json and its own skills there (setup)."""
+    return Path.home() / ".pi" / "agent"
+
+
+def pi_mcp_file() -> Path:
+    return pi_dir() / "mcp.json"
+
+
+def pi_skills_dir() -> Path:
+    return pi_dir() / "skills"
+
+
+def pi_installed(cfg: config.Config) -> bool:
+    """Pi is optional: Bridge configures it only when its CLI or config folder exists."""
+    return _which(cfg.pi_bin) is not None or pi_dir().is_dir()
+
+
 def skills_source() -> Path:
     """The skill bundle shipped inside the package."""
     return Path(__file__).parent / "skills"
@@ -165,6 +183,100 @@ def _harness_cursor(cfg: config.Config) -> Check:
     return Check("Cursor Agent CLI", True, f"{version or 'installed'}; logged in")
 
 
+PI_TESTED = ((1, 11), (2, 0))  # Bridge is tested with Pi >=1.11,<2 (its extension API moves fast)
+PI_MIN_NODE = (22, 19)
+_VERSION = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def _version(text: str) -> tuple[int, ...] | None:
+    m = _VERSION.search(text)
+    return tuple(int(g) for g in m.groups() if g is not None) if m else None
+
+
+def _pi_node() -> str | None:
+    """The node Pi runs on: its launcher prefers a Pi-installed node over the one on PATH."""
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    own = data_home / "pi-node" / "current" / "bin" / "node"
+    return str(own) if os.access(own, os.X_OK) else _which("node")
+
+
+def _pi_provider(cfg: config.Config) -> tuple[str, str] | None:
+    """("--model", m) when pi_model is set, else ("--provider", p) from Pi's settings.json."""
+    if cfg.pi_model:
+        return ("--model", cfg.pi_model)
+    try:
+        settings = json.loads((pi_dir() / "settings.json").read_text())
+    except (OSError, ValueError):
+        return None
+    provider = settings.get("defaultProvider") if isinstance(settings, dict) else None
+    return ("--provider", provider) if isinstance(provider, str) and provider else None
+
+
+def _harness_pi(cfg: config.Config) -> Check:
+    """Optional harness: missing is only a warning. Version, Node and provider login.
+
+    `pi auth check --no-refresh` reads the login without refreshing it, so doctor never writes
+    to ~/.pi/agent."""
+    name = "Pi coding agent"
+    exe = _which(cfg.pi_bin)
+    if not exe:
+        return Check(
+            name,
+            False,
+            f"`{cfg.pi_bin}` not found on PATH (optional)",
+            fix="install Pi: curl -fsSL https://pi.dev/install.sh | sh",
+            warning=True,
+        )
+    version = _version(_first_line(_out(_run([exe, "--version"]))))
+    label = f"pi {'.'.join(map(str, version))}" if version else "installed"
+    node = _pi_node()
+    node_version = _version(_out(_run([node, "--version"]))) if node else None
+    if node_version is None or node_version[:2] < PI_MIN_NODE:
+        found = ".".join(map(str, node_version)) if node_version else "not found"
+        return Check(name, False, f"{label}; Node {found}, needs >=22.19", fix="install Node 22.19 or newer")
+    target = _pi_provider(cfg)
+    if target is None:
+        return Check(
+            name,
+            False,
+            f"{label}; no default model",
+            fix="pick a model in Pi (/model), or set pi_model in ~/.bridge/config.toml",
+        )
+    flag, value = target
+    cp = _run([exe, "auth", "check", flag, value, "--json", "--no-refresh"])
+    try:
+        result = json.loads(cp.stdout or "{}")
+    except ValueError:
+        result = {}
+    if not isinstance(result, dict):
+        result = {}
+    status = result.get("status")
+    provider = result.get("provider") or value
+    if cp.returncode != 0 or status != "ready":
+        reason = result.get("reason")
+        why = f"{status or 'not ready'}{f' ({reason})' if reason else ''}"
+        return Check(name, False, f"{label}; {provider}: {why}", fix=f"pi auth login {provider}")
+    return Check(name, True, f"{label}; {provider} ready")
+
+
+def _pi_version_check(cfg: config.Config) -> Check | None:
+    """A warning when the installed Pi is outside the range Bridge is tested with; else None."""
+    exe = _which(cfg.pi_bin)
+    if not exe:
+        return None
+    version = _version(_first_line(_out(_run([exe, "--version"]))))
+    if version is not None and PI_TESTED[0] <= version[:2] < PI_TESTED[1]:
+        return None
+    found = ".".join(map(str, version)) if version else "unknown"
+    return Check(
+        "Pi version",
+        False,
+        f"{found} is untested; Bridge is tested with >=1.11,<2",
+        fix="install Pi 1.11 or a newer 1.x",
+        warning=True,
+    )
+
+
 def _server_check(cfg: config.Config) -> Check:
     url = f"http://{cfg.host}:{cfg.port}/health"
     token = read_token()
@@ -218,11 +330,39 @@ def _cursor_mcp_check(cfg: config.Config, installed: bool) -> Check:
     return Check("Cursor MCP entry", True, f"`bridge` in {f}")
 
 
-def _skills_check() -> Check:
+def _pi_mcp_check(cfg: config.Config, installed: bool) -> Check:
+    name = "Pi MCP entry"
+    if not installed:
+        return Check(name, False, "skipped: Pi not installed", warning=True)
+    f = pi_mcp_file()
+    try:
+        data = json.loads(f.read_text())
+    except FileNotFoundError:
+        return Check(name, False, f"{f} missing", fix="bridge setup")
+    except (OSError, ValueError) as e:
+        return Check(name, False, f"{f} unreadable: {e}", fix=f"fix {f}, then `bridge setup`")
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    entry = servers.get("bridge") if isinstance(servers, dict) else None
+    if not isinstance(entry, dict):
+        return Check(name, False, f"no `bridge` server in {f}", fix="bridge setup")
+    if entry.get("url") != mcp_url(cfg):
+        return Check(
+            name, False, f"`bridge` points at {entry.get('url')!r}, expected {mcp_url(cfg)}", fix="bridge setup"
+        )
+    if entry.get("exposure") != "direct":
+        return Check(name, False, "`bridge` is not `exposure: direct`, so Pi hides its tools", fix="bridge setup")
+    headers = entry.get("headers") if isinstance(entry.get("headers"), dict) else {}
+    if any(str(k).lower() == "x-bridge-task" for k in headers):
+        # Pi refuses to connect when a header names an unset variable.
+        return Check(name, False, "`bridge` sends X-Bridge-Task, so Pi can't connect", fix="bridge setup")
+    return Check(name, True, f"`bridge` in {f}")
+
+
+def _skills_check(name: str = "Skills", dest: Path | None = None) -> Check:
     bundle = bundled_skills()
     if not bundle:
-        return Check("Skills", True, "this package ships no skills")
-    dest = claude_skills_dir()
+        return Check(name, True, "this package ships no skills")
+    dest = dest if dest is not None else claude_skills_dir()
     bad: list[str] = []
     for skill in bundle:
         try:
@@ -234,12 +374,12 @@ def _skills_check() -> Check:
             bad.append(f"{skill.name} is {v}")
     if bad:
         return Check(
-            "Skills",
+            name,
             False,
             f"{', '.join(bad)} (want {bridge.__version__})",
             fix="bridge setup",
         )
-    return Check("Skills", True, f"{len(bundle)} installed in {dest} ({bridge.__version__})")
+    return Check(name, True, f"{len(bundle)} installed in {dest} ({bridge.__version__})")
 
 
 def run_checks() -> list[Check]:
@@ -264,16 +404,22 @@ def run_checks() -> list[Check]:
 
     claude = _harness_claude(cfg)
     cursor = _harness_cursor(cfg)
-    # One working harness is enough: a broken one is only a warning while the other works.
-    claude.warning = not claude.ok and cursor.ok
-    cursor.warning = not cursor.ok and claude.ok
-    checks += [claude, cursor]
+    pi = _harness_pi(cfg)
+    harnesses = (claude, cursor, pi)
+    usable = [c.name for c in harnesses if c.ok]
+    # One working harness is enough: a broken one is only a warning while another works.
+    # Pi is optional, so a missing Pi is a warning either way.
+    for c in harnesses:
+        c.warning = c.warning or (not c.ok and bool(usable))
+    checks += harnesses
+    if pi.ok and (pi_version := _pi_version_check(cfg)) is not None:
+        checks.append(pi_version)
     checks.append(
         Check(
             "At least one harness usable",
-            claude.ok or cursor.ok,
-            ", ".join(c.name for c in (claude, cursor) if c.ok) or "none",
-            fix="" if claude.ok or cursor.ok else "install and log in to Claude Code or Cursor Agent",
+            bool(usable),
+            ", ".join(usable) or "none",
+            fix="" if usable else "install and log in to Claude Code, Cursor Agent or Pi",
         )
     )
 
@@ -291,7 +437,11 @@ def run_checks() -> list[Check]:
     checks.append(_server_check(cfg))
     checks.append(_claude_mcp_check(cfg, _which(cfg.claude_bin) is not None))
     checks.append(_cursor_mcp_check(cfg, _which(cfg.cursor_bin) is not None))
+    pi_here = pi_installed(cfg)
+    checks.append(_pi_mcp_check(cfg, pi_here))
     checks.append(_skills_check())
+    if pi_here:
+        checks.append(_skills_check("Pi skills", pi_skills_dir()))
     return checks
 
 

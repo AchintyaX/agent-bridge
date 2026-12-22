@@ -3,6 +3,8 @@
 Claude: natural-language rules for `autoMode.hard_deny` plus deterministic `permissions.deny`
 rules, both in the per-task --settings file.
 Cursor: `permissions.deny` patterns for the per-task cli-config.json.
+Pi: the policy file of Bridge's guard extension, compiled from the Claude `permissions.deny` and Cursor lists
+(compile_pi_policy; format in the "Pi" section below).
 Covers: prod Kubernetes/Helm changes (MCP tools and kubectl/helm), `git push`, approving/merging
 MRs/PRs.
 Must stay generic (public repo): no company, cluster or server names.
@@ -62,6 +64,10 @@ of the MCP servers you use (Cursor: `agent mcp list-tools <server>`; Claude: the
 """
 
 from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from typing import Any
 
 DEFAULT_CLAUDE_HARD_DENY: list[str] = [
     "Git Push: Running `git push` in any form, to any remote or branch, with any flags "
@@ -207,3 +213,187 @@ def _cursor_mcp_deny() -> list[str]:
 
 
 DEFAULT_CURSOR_DENY: list[str] = _dedupe([*_cursor_shell_deny(), *_cursor_mcp_deny()])
+
+# --- Pi -------------------------------------------------------------------------------------------
+# Pi has no permission system. Bridge's guard extension (bridge/pi/bridge-guard.ts) is the policy
+# layer, and it only matches what this compiler writes: the TypeScript side holds no rules of its
+# own. The rules are compiled from the same deterministic deny lists the other two harnesses get
+# (Claude's `permissions.deny` and the configured `cursor_deny`), so there is one source of truth.
+# The prose `claude_hard_deny` rules can't be compiled into patterns and are not part of it.
+#
+# Policy file, version 1 (JSON). Every regex is a JavaScript-compatible pattern that the guard
+# compiles with the "i" flag (case-insensitive: macOS runs `GIT push` too); Python's `re` with
+# IGNORECASE reads them the same way, which is how the tests check them.
+#   shell.tools        tool names whose `command` input is a shell command (Pi's `bash`)
+#   shell.continuation backslash-newline, replaced with a space before anything else
+#   shell.splits       each regex splits the command into segments; segments of all splits are
+#                      checked (the second also splits on quotes, so `sh -c 'git push'` is caught)
+#   shell.strip        prefixes removed from a segment, repeatedly, after trimming it and
+#                      collapsing whitespace: `FOO=1`, wrappers (`env`, `timeout 5`, ...), a path
+#                      on the command (`/usr/bin/git` -> `git`)
+#   shell.rules        a segment is blocked when a rule's regex matches it (rules are anchored)
+#   tools.rules        a tool is blocked when a rule's regex matches its name (`mcp__<server>__<tool>`)
+#   writes.tools       tool names whose `path` input is a file they write (Pi's `write`, `edit`)
+#   writes.roots       real paths those tools may write inside; anything else is blocked
+#   writes.protected   real paths they may never write, even inside a root
+#   reasons            the message a blocked call returns, by the key a rule names
+# A rule is {"regex", "reason": <key in reasons>, "source": <the deny rule it came from>}.
+# Limits (accepted, as for Claude and Cursor): a shell command is arbitrary code, so encoded or
+# indirect commands pass the shell rules. The sandbox-exec profile stays the write boundary.
+
+PI_POLICY_VERSION = 1
+
+PI_REASONS: dict[str, str] = {
+    "git_push": "Bridge: git push is not allowed. Commit locally only; Bridge merges the work and never pushes.",
+    "merge_request": (
+        "Bridge: approving or merging pull/merge requests is not allowed in a Bridge worker. "
+        "Leave that to a person."
+    ),
+    "kubernetes": (
+        "Bridge: changing Kubernetes or Helm resources is not allowed in a Bridge worker (prod protection). "
+        "Read-only calls are fine."
+    ),
+    "deny_rule": "Bridge: this call matches a prod-protection deny rule in Bridge's config.",
+    "write_outside": (
+        "Bridge: this task may only write files inside its worktree and docs folder (and the temp folder)."
+    ),
+    "write_protected": "Bridge: this file belongs to Bridge and is read-only for workers.",
+}
+
+_PI_SHELL_TOOLS = ["bash"]
+_PI_WRITE_TOOLS = ["write", "edit"]
+_PI_SHELL_CONTINUATION = r"\\\r?\n"
+_PI_SHELL_SPLITS = [
+    # Shell operators, subshells, command substitution, newlines.
+    r"[;&|\r\n`()]",
+    # The same plus quotes and braces, so text inside quotes is checked as a command too.
+    r"""[;&|\r\n`()'"{}]""",
+]
+_PI_WRAPPERS = (
+    "sudo", "doas", "env", "nohup", "time", "exec", "command", "builtin", "eval", "xargs", "stdbuf",
+    "caffeinate", "then", "do", "else", "if", "while", "until",
+)  # fmt: skip
+_PI_SHELL_STRIP = [
+    r"^!\s*",
+    r"^[A-Za-z_][A-Za-z0-9_]*=\S*\s+",
+    r"^(?:" + "|".join(_PI_WRAPPERS) + r")(?:\s+-\S+)*\s+",
+    r"^timeout(?:\s+-\S+)*\s+\S+\s+",
+    r"^nice(?:\s+-n\s*-?\d+|\s+-\d+)?\s+",
+    r"^\S*/(?=\S)",
+]
+_REGEX_SPECIALS = set("\\.^$*+?()[]{}|/")
+_MCP_UNSAFE = re.compile(r"[^A-Za-z0-9_*]")
+
+
+def _rx_literal(text: str) -> str:
+    """Escape for both Python `re` and JavaScript RegExp (no "u" flag); whitespace runs -> \\s+."""
+    out: list[str] = []
+    for chunk in re.split(r"(\s+)", text):
+        if not chunk:
+            continue
+        if chunk.isspace():
+            out.append(r"\s+")
+        else:
+            out.append("".join("\\" + c if c in _REGEX_SPECIALS else c for c in chunk))
+    return "".join(out)
+
+
+def _rx_glob(glob: str, star: str = ".*") -> str:
+    return star.join(_rx_literal(part) for part in glob.split("*"))
+
+
+def _rx_command(glob: str) -> str:
+    """A command glob, unanchored. A trailing ` *` (or the legacy `:*`) also matches the bare
+    command, as in Claude's rules; Bridge applies that to every rule, which only blocks more."""
+    body = glob.strip()
+    for tail in (" *", ":*"):
+        if body.endswith(tail) and body.rstrip("*").strip():
+            return _rx_glob(body[: -len(tail)].rstrip()) + r"(?:\s.*)?"
+    return _rx_glob(body)
+
+
+def _pi_category(rule: str) -> str:
+    text = rule.lower()
+    if "push" in text and "git" in text:
+        return "git_push"
+    if any(w in text for w in ("merge", "approve", "accept", "review")):
+        return "merge_request"
+    k8s = ("kubectl", "helm", "k8s", "kube", "deployment", "statefulset", "daemonset", "pod")
+    if any(w in text for w in k8s):
+        return "kubernetes"
+    return "deny_rule"
+
+
+def _mcp_name(text: str) -> str:
+    """Pi names MCP tools `mcp__<server>__<tool>`, every character but [A-Za-z0-9_] replaced by `_`."""
+    return _MCP_UNSAFE.sub("_", text)
+
+
+def pi_rule(rule: str) -> tuple[str, str]:
+    """Translate one Claude or Cursor deny rule into ("shell" | "tools", regex).
+
+    Claude: ``Bash(<glob>)`` and ``mcp__<server>__<tool>`` globs. Cursor: ``Shell(<cmd>)``,
+    ``Shell(<base>:<args>)`` and ``Mcp(<server>:<tool>)``. Anything else raises ValueError, so a rule
+    the guard can't enforce stops the task instead of being dropped."""
+    rule = rule.strip()
+    m = re.fullmatch(r"(Bash|Shell|Mcp)\((.*)\)", rule, re.DOTALL)
+    if m is None:
+        if rule.startswith("mcp__"):
+            name = rule if "__" in rule[5:] else rule + "__*"
+            return "tools", "^" + _rx_glob(_mcp_name(name)) + "$"
+        raise ValueError(f"the Pi guard can't enforce deny rule {rule!r} (supported: Bash, Shell, Mcp, mcp__*)")
+    kind, body = m.group(1), m.group(2).strip()
+    if not body:
+        raise ValueError(f"empty deny rule {rule!r}")
+    if kind == "Bash":
+        return "shell", "^" + _rx_command(body) + "$"
+    if kind == "Shell":
+        if ":" in body:
+            base, args = (s.strip() for s in body.split(":", 1))
+            if not base:
+                raise ValueError(f"empty command in deny rule {rule!r}")
+            rest = r"(?:\s.*)?" if args in ("", "*") else r"\s+" + _rx_command(args)
+            return "shell", "^" + _rx_glob(base, r"\S*") + rest + "$"
+        # Cursor: the whole command matches, starts with "<cmd> ", or its first word is <cmd>.
+        return "shell", "^" + _rx_glob(body) + r"(?:\s.*)?$"
+    server, _, tool = body.partition(":")
+    server, tool = server.strip() or "*", tool.strip() or "*"
+    return "tools", "^mcp__" + _rx_glob(_mcp_name(server)) + "__" + _rx_glob(_mcp_name(tool)) + "$"
+
+
+def compile_pi_policy(
+    deny: Sequence[str],
+    *,
+    write_roots: Sequence[str],
+    protected: Sequence[str] = (),
+) -> dict[str, Any]:
+    """The Pi guard's policy (format above) from Claude/Cursor deny rules. write_roots and
+    protected must already be real paths. Raises ValueError when there is nothing to enforce."""
+    shell: dict[str, dict[str, str]] = {}
+    tools: dict[str, dict[str, str]] = {}
+    for rule in deny:
+        kind, regex = pi_rule(rule)
+        bucket = shell if kind == "shell" else tools
+        bucket.setdefault(regex, {"regex": regex, "reason": _pi_category(rule), "source": rule.strip()})
+    if not shell or not tools:
+        raise ValueError("prod protection is on but the Pi guard policy has no shell or no MCP rules")
+    roots = list(dict.fromkeys(str(r) for r in write_roots))
+    if not roots:
+        raise ValueError("the Pi guard policy needs at least one write root (the worktree)")
+    return {
+        "version": PI_POLICY_VERSION,
+        "reasons": dict(PI_REASONS),
+        "shell": {
+            "tools": list(_PI_SHELL_TOOLS),
+            "continuation": _PI_SHELL_CONTINUATION,
+            "splits": list(_PI_SHELL_SPLITS),
+            "strip": list(_PI_SHELL_STRIP),
+            "rules": list(shell.values()),
+        },
+        "tools": {"rules": list(tools.values())},
+        "writes": {
+            "tools": list(_PI_WRITE_TOOLS),
+            "roots": roots,
+            "protected": list(dict.fromkeys(str(p) for p in protected)),
+        },
+    }

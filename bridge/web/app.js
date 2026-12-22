@@ -17,8 +17,9 @@ const STATE_LABELS = {
   cancelled: "Cancelled",
   needs_user: "Needs you",
 };
+const HARNESS_LABELS = { "claude-code": "Claude Code", cursor: "Cursor", pi: "Pi" };
 const TERMINAL_STATES = new Set(["succeeded", "failed", "cancelled", "needs_user"]);
-const ACTIVITY_KINDS = new Set(["init", "text", "tool_started", "tool_completed", "result", "other"]);
+const ACTIVITY_KINDS = new Set(["init", "text", "tool_started", "tool_completed", "notice", "result", "other"]);
 
 const ACTIVITY_POLL_MS = 2000;
 const SIGNED_OUT_RETRY_MS = 5000;
@@ -57,6 +58,11 @@ function stateClass(state) {
 
 function stateLabel(state) {
   return Object.hasOwn(STATE_LABELS, state) ? STATE_LABELS[state] : "Unknown";
+}
+
+/** "claude-code" -> "Claude Code"; an unknown harness id is shown as sent. */
+function harnessLabel(harness) {
+  return Object.hasOwn(HARNESS_LABELS, harness) ? HARNESS_LABELS[harness] : str(harness);
 }
 
 function isTerminalState(state) {
@@ -475,7 +481,7 @@ function buildRowContent(t) {
   append(top, badge(t.state), el("span", "row-title", t.title || "(no description)"));
 
   const meta = el("div", "row-meta");
-  append(meta, el("span", null, t.harness));
+  append(meta, el("span", null, harnessLabel(t.harness)));
   if (t.repo_name) meta.appendChild(el("span", null, t.repo_name + (t.target_branch ? " → " + t.target_branch : "")));
   meta.appendChild(ageSpan(t._createdMs));
 
@@ -560,7 +566,7 @@ function renderList() {
     $("list-empty-title").textContent = all.length ? "No active tasks" : "No tasks yet";
     $("list-empty-text").textContent = all.length
       ? "Nothing is running right now."
-      : "Tasks submitted from Claude Code or Cursor show up here.";
+      : "Tasks submitted from Claude Code, Cursor or Pi show up here.";
     const btn = $("list-empty-show-all");
     btn.hidden = !(state.filter === "active" && others > 0);
     btn.textContent = "Show all tasks (" + others + ")";
@@ -809,7 +815,7 @@ function renderDetail() {
   append(
     meta,
     el("span", "mono", task.id),
-    el("span", null, spec.harness),
+    el("span", null, harnessLabel(spec.harness)),
     sum.repo_name ? el("span", null, sum.repo_name + " → " + str(spec.target_branch || sum.target_branch)) : null,
     ageSpan(toMs(task.created_at), "started "),
     ageSpan(toMs(task.updated_at), "updated "),
@@ -1035,7 +1041,7 @@ function renderSpec(task, spec) {
     kvList([
       ["Success criteria", crit.length ? critList : el("span", "none", "none given")],
       ["Verification", ver.length ? verList : el("span", "none", "none given")],
-      ["Harness", spec.harness],
+      ["Harness", harnessLabel(spec.harness)],
       ["Repository", mono(str(spec.repo_path))],
       ["Base", spec.base_branch ? mono(str(spec.base_branch)) : "where you left off (snapshot)"],
       ["Target", mono(str(spec.target_branch || "main"))],
@@ -1171,7 +1177,9 @@ function renderActivity(events, truncated, emptyText) {
     if (!e || typeof e !== "object") continue;
     const kind = ACTIVITY_KINDS.has(e.kind) ? e.kind : "other";
     const li = el("li", "k-" + kind);
-    append(li, el("span", "log-kind", kind.replace("_", " ")), el("span", "log-text", e.summary));
+    // Only failed tools are listed as completed (successes fold into their start line).
+    const label = kind === "tool_completed" ? "tool failed" : kind.replace("_", " ");
+    append(li, el("span", "log-kind", label), el("span", "log-text", e.summary));
     items.push(li);
   }
   if (!events.length) items.push(el("li", "log-empty", emptyText || "No activity yet."));

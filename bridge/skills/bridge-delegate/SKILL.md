@@ -1,6 +1,6 @@
 ---
 name: bridge-delegate
-description: Delegate a coding task to another agent harness (Cursor or Claude Code) through the Bridge MCP server, which runs it headless in a sandboxed git worktree, verifies it and merges it. Use when the user says "delegate this to Cursor" / "to Claude", "hand this off", "have the other agent do it", or "run this in parallel" while you keep working.
+description: Delegate a coding task to another agent harness (Claude Code, Cursor or Pi) through the Bridge MCP server, which runs it headless in a sandboxed git worktree, verifies it and merges it. Use when the user says "delegate this to Cursor" / "to Claude" / "to Pi", "hand this off", "have the other agent do it", or "run this in parallel" while you keep working.
 ---
 
 # Delegate a task through Bridge
@@ -17,7 +17,7 @@ The worker sees only the spec and the repo, never this conversation. Write the s
 
 | Field | How to fill it |
 |---|---|
-| `harness` | `cursor` or `claude-code`. Use the one the user named; otherwise pick the other harness, not yourself |
+| `harness` | `claude-code`, `cursor` or `pi`. Use the one the user named. Otherwise pick by who you are: Claude Code → `cursor`; Cursor → `claude-code`; Pi → `claude-code`. Use `pi` only when the user names it |
 | `description` | What to build or change, where in the code, and any constraints or context from this conversation the worker needs |
 | `success_criteria` | A list of **checkable** outcomes ("`GET /health` returns 200 with `{\"ok\": true}`"), never feelings ("code is clean") |
 | `verification` | A list of shell commands, run from the repo root. The task passes only if **every** command exits 0. To check a file, use a command (`test -f docs/api.md`, `grep -q "def parse" app/parse.py`) |

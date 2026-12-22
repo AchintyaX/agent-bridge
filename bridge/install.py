@@ -3,7 +3,8 @@
 setup: ~/.bridge (config.toml, token, tasks/, worktrees/, run/) -> launchd agent (restarted only
 when the plist changed or the service isn't loaded, so running tasks survive a re-run) -> Claude MCP
 entry (claude mcp add --scope user ...) -> Cursor ~/.cursor/mcp.json entry (backup, merge, url
-only) -> skill bundle into ~/.claude/skills -> doctor. See spec "Installation".
+only) -> Pi ~/.pi/agent/mcp.json entry (same, only when Pi is installed) -> skill bundle into
+~/.claude/skills (and ~/.pi/agent/skills) -> doctor. See spec "Installation".
 
 All subprocesses go through ``doctor._run`` and executable lookups through ``doctor._which``;
 all home-directory paths derive from ``Path.home()`` / ``paths.bridge_home()``.
@@ -92,7 +93,8 @@ def launchd_plist_dict(cfg: config.Config) -> dict[str, Any]:
     exe = bridge_executable()
     logs = paths.bridge_home() / "logs"
     path_dirs: list[str] = [str(Path(exe).parent)]
-    for tool in (cfg.claude_bin, cfg.cursor_bin, "git"):
+    # node: Pi's CLI is a Node script (`#!/usr/bin/env node`).
+    for tool in (cfg.claude_bin, cfg.cursor_bin, cfg.pi_bin, "node", "git"):
         found = doctor._which(tool)
         if found:
             path_dirs.append(str(Path(found).parent))
@@ -123,6 +125,13 @@ def cursor_entry(url: str, token: str) -> dict[str, Any]:
         "url": url,
         "headers": {"Authorization": f"Bearer {token}", "X-Bridge-Task": CURSOR_TASK_HEADER_VALUE},
     }
+
+
+def pi_entry(url: str, token: str) -> dict[str, Any]:
+    """The caller's entry in ~/.pi/agent/mcp.json. No X-Bridge-Task header: Pi refuses to connect
+    when a header names an unset variable; only workers' own mcp.json carries it
+    (harness_config.pi_bridge_mcp_entry). `direct`, because Pi's default exposure hides tools."""
+    return {"url": url, "exposure": "direct", "headers": {"Authorization": f"Bearer {token}"}}
 
 
 def _load_mcp_json(path: Path) -> dict[str, Any]:
@@ -225,38 +234,71 @@ def _step_claude(s: _Steps, cfg: config.Config, token: str) -> None:
         s.fail(f"Claude Code: `claude mcp add` failed: {(cp.stderr or cp.stdout).strip()}")
 
 
-def _step_cursor(s: _Steps, cfg: config.Config, token: str) -> None:
-    if not doctor.cursor_dir().exists() and not doctor._which(cfg.cursor_bin):
-        s.skip("Cursor: not installed, MCP entry not added")
-        return
-    f = doctor.cursor_mcp_file()
+def _merge_mcp_entry(s: _Steps, label: str, f: Path, entry: dict[str, Any]) -> None:
+    """Put entry under mcpServers.bridge in f: backup first, other servers kept, 0600 if new."""
     try:
         data = _load_mcp_json(f)
     except (OSError, ValueError) as e:
-        s.fail(f"Cursor: {f} is not valid JSON ({e}); fix it and re-run `bridge setup`")
+        s.fail(f"{label}: {f} is not valid JSON ({e}); fix it and re-run `bridge setup`")
         return
-    entry = cursor_entry(doctor.mcp_url(cfg), token)
     servers = data.setdefault("mcpServers", {})
     if servers.get("bridge") == entry:
-        s.skip(f"Cursor: `bridge` already in {f}")
+        s.skip(f"{label}: `bridge` already in {f}")
         return
     try:
         if f.exists():
             backup = _backup(f)
             print(f"     backup: {backup}")
+            servers["bridge"] = entry
+            _atomic_write(f, json.dumps(data, indent=2) + "\n")
         else:
             f.parent.mkdir(parents=True, exist_ok=True)
-        servers["bridge"] = entry
+            servers["bridge"] = entry
+            _write_private(f, json.dumps(data, indent=2) + "\n")  # it holds the token
+    except OSError as e:
+        s.fail(f"{label}: could not write {f}: {e}")
+        return
+    s.ok(f"{label}: added `bridge` to {f}")
+
+
+def _remove_mcp_entry(s: _Steps, label: str, f: Path) -> None:
+    try:
+        data = _load_mcp_json(f)
+    except (OSError, ValueError) as e:
+        s.fail(f"{label}: {f} is not valid JSON ({e}); remove the `bridge` entry by hand")
+        return
+    servers = data.get("mcpServers") or {}
+    if "bridge" not in servers:
+        s.skip(f"{label}: no `bridge` MCP server")
+        return
+    try:
+        backup = _backup(f)
+        print(f"     backup: {backup}")
+        del servers["bridge"]
         _atomic_write(f, json.dumps(data, indent=2) + "\n")
     except OSError as e:
-        s.fail(f"Cursor: could not write {f}: {e}")
+        s.fail(f"{label}: could not write {f}: {e}")
         return
-    s.ok(f"Cursor: added `bridge` to {f}")
+    s.ok(f"{label}: removed `bridge` from {f}")
 
 
-def _step_skills(s: _Steps) -> None:
+def _step_cursor(s: _Steps, cfg: config.Config, token: str) -> None:
+    if not doctor.cursor_dir().exists() and not doctor._which(cfg.cursor_bin):
+        s.skip("Cursor: not installed, MCP entry not added")
+        return
+    _merge_mcp_entry(s, "Cursor", doctor.cursor_mcp_file(), cursor_entry(doctor.mcp_url(cfg), token))
+
+
+def _step_pi(s: _Steps, cfg: config.Config, token: str) -> None:
+    if not doctor.pi_installed(cfg):
+        s.skip("Pi: not installed, MCP entry not added")
+        return
+    _merge_mcp_entry(s, "Pi", doctor.pi_mcp_file(), pi_entry(doctor.mcp_url(cfg), token))
+
+
+def _step_skills(s: _Steps, dest_root: Path | None = None, label: str = "skills") -> None:
     bundle = doctor.bundled_skills()
-    dest_root = doctor.claude_skills_dir()
+    dest_root = dest_root if dest_root is not None else doctor.claude_skills_dir()
     names = {p.name for p in bundle}
     try:
         dest_root.mkdir(parents=True, exist_ok=True)
@@ -270,12 +312,12 @@ def _step_skills(s: _Steps) -> None:
             shutil.copytree(src, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             (dest / SKILL_VERSION_FILE).write_text(bridge.__version__ + "\n")
     except OSError as e:
-        s.fail(f"skills: could not install into {dest_root}: {e}")
+        s.fail(f"{label}: could not install into {dest_root}: {e}")
         return
     if bundle:
-        s.ok(f"skills: {', '.join(sorted(names))} -> {dest_root}")
+        s.ok(f"{label}: {', '.join(sorted(names))} -> {dest_root}")
     else:
-        s.skip("skills: none bundled in this package")
+        s.skip(f"{label}: none bundled in this package")
 
 
 def _installed_bridge_skills(root: Path) -> list[Path]:
@@ -308,7 +350,10 @@ def setup(*, start_service: bool = True) -> int:
     _step_launchd(s, cfg, start_service)
     _step_claude(s, cfg, token)
     _step_cursor(s, cfg, token)
+    _step_pi(s, cfg, token)
     _step_skills(s)
+    if doctor.pi_installed(cfg):
+        _step_skills(s, doctor.pi_skills_dir(), "Pi skills")  # Pi doesn't read ~/.claude/skills
 
     print("\nbridge doctor:")
     checks = doctor.run_checks()
@@ -320,6 +365,21 @@ def setup(*, start_service: bool = True) -> int:
 
 
 # --- uninstall ---------------------------------------------------------------------------------
+
+
+def _remove_skills(s: _Steps, root: Path, label: str) -> None:
+    """Remove only the skills Bridge installed (they carry its version file)."""
+    removed = []
+    for skill in _installed_bridge_skills(root):
+        try:
+            shutil.rmtree(skill)
+            removed.append(skill.name)
+        except OSError as e:
+            s.fail(f"{label}: could not remove {skill}: {e}")
+    if removed:
+        s.ok(f"{label}: removed {', '.join(removed)}")
+    else:
+        s.skip(f"{label}: none installed")
 
 
 def _safe_to_purge(home: Path) -> str | None:
@@ -364,36 +424,14 @@ def uninstall(*, purge: bool = False) -> int:
         else:
             s.skip("Claude Code: no `bridge` MCP server")
 
-    f = doctor.cursor_mcp_file()
-    try:
-        data = _load_mcp_json(f)
-    except (OSError, ValueError) as e:
-        s.fail(f"Cursor: {f} is not valid JSON ({e}); remove the `bridge` entry by hand")
+    _remove_mcp_entry(s, "Cursor", doctor.cursor_mcp_file())
+    if doctor.pi_mcp_file().exists():
+        _remove_mcp_entry(s, "Pi", doctor.pi_mcp_file())
     else:
-        servers = data.get("mcpServers") or {}
-        if "bridge" in servers:
-            try:
-                backup = _backup(f)
-                print(f"     backup: {backup}")
-                del servers["bridge"]
-                _atomic_write(f, json.dumps(data, indent=2) + "\n")
-                s.ok(f"Cursor: removed `bridge` from {f}")
-            except OSError as e:
-                s.fail(f"Cursor: could not write {f}: {e}")
-        else:
-            s.skip("Cursor: no `bridge` MCP server")
+        s.skip("Pi: no `bridge` MCP server")
 
-    removed = []
-    for skill in _installed_bridge_skills(doctor.claude_skills_dir()):
-        try:
-            shutil.rmtree(skill)
-            removed.append(skill.name)
-        except OSError as e:
-            s.fail(f"skills: could not remove {skill}: {e}")
-    if removed:
-        s.ok(f"skills: removed {', '.join(removed)}")
-    else:
-        s.skip("skills: none installed")
+    _remove_skills(s, doctor.claude_skills_dir(), "skills")
+    _remove_skills(s, doctor.pi_skills_dir(), "Pi skills")
 
     home = paths.bridge_home()
     if not purge:

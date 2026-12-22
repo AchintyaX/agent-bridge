@@ -5,7 +5,9 @@ attribution off.
 Cursor: a Bridge-owned CURSOR_CONFIG_DIR = modified copy of cli-config.json (approvalMode
 "allowlist", attribution off, permissions.deny) + symlinks to everything else in ~/.cursor;
 per-path MCP OAuth link (W4); optional extra worktree MCP servers (W3).
-Never modify the user's own ~/.cursor files.
+Pi: a Bridge-owned --agent-dir built from ~/.pi/agent (build_pi_agent_dir) and, with protection on,
+the guard extension's policy file (write_pi_policy).
+Never modify the user's own ~/.cursor or ~/.pi files.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from bridge.protection import DEFAULT_CLAUDE_PERMISSION_DENY
+from bridge.protection import DEFAULT_CLAUDE_PERMISSION_DENY, compile_pi_policy
 
 CLI_CONFIG = "cli-config.json"
 MCP_AUTH = "mcp-auth.json"
@@ -114,6 +116,123 @@ def build_cursor_config_dir(
         cfg_path.unlink()
     _write_json(cfg_path, config)
     return dest
+
+
+# ---------------------------------------------------------------- Pi
+
+PI_SETTINGS = "settings.json"
+PI_MCP = "mcp.json"
+# Files of the per-task Pi config folder the worker must never write (sandbox protected_files).
+PI_PROTECTED = (PI_SETTINGS, PI_MCP)
+# Shared with the user's ~/.pi/agent through symlinks: one login, the user's skills and fd/rg.
+_PI_LINKS = ("auth.json", "mcp-auth.json", "skills", "bin")
+# Copied, never linked: Pi takes a lock next to models-store.json, and through a link that lock
+# would land in the real ~/.pi/agent, where the sandbox denies it and Pi crashes.
+_PI_COPIES = ("models-store.json", "models.json")
+# Settings a worker must not inherit: they load code or move sessions out of the task folder.
+_PI_DROPPED_SETTINGS = ("packages", "extensions", "sessionDir")
+
+
+def build_pi_agent_dir(dest: Path, *, bridge_mcp: dict[str, Any] | None, user_pi_dir: Path | None = None) -> Path:
+    """(Re)build dest, the Pi worker's --agent-dir, from the user's ~/.pi/agent. Never writes there.
+
+    * settings.json: a copy without packages/extensions/sessionDir, with project trust "never".
+    * mcp.json: the user's servers plus Bridge's own entry (bridge_mcp) under "bridge".
+    * auth.json, mcp-auth.json, skills/, bin/: symlinks; models-store.json, models.json: copies.
+
+    Everything else Pi writes at runtime (trust.json, mcp.log, ...) is created inside dest. A dest
+    the worker swapped for a link or a file is removed without following it."""
+    src = Path(user_pi_dir) if user_pi_dir is not None else Path.home() / ".pi" / "agent"
+    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+        dest.unlink()
+    elif dest.is_dir():
+        shutil.rmtree(dest)  # rmtree removes links inside without following them
+    dest.mkdir(parents=True)
+
+    for name in _PI_LINKS:
+        if (src / name).exists():
+            (dest / name).symlink_to(src / name)
+    for name in _PI_COPIES:
+        if (src / name).is_file():
+            shutil.copyfile(src / name, dest / name)
+
+    settings = _load_json_object(src / PI_SETTINGS)
+    for key in _PI_DROPPED_SETTINGS:
+        settings.pop(key, None)
+    settings["defaultProjectTrust"] = "never"
+    settings["quietStartup"] = True
+    _write_json(dest / PI_SETTINGS, settings)
+
+    mcp = _load_json_object(src / PI_MCP)
+    servers = mcp.get("mcpServers")
+    servers = dict(servers) if isinstance(servers, dict) else {}
+    if bridge_mcp is not None:
+        servers["bridge"] = bridge_mcp
+    else:
+        servers.pop("bridge", None)
+    mcp["mcpServers"] = servers
+    _write_private_json(dest / PI_MCP, mcp)  # may hold the user's MCP credentials
+    return dest
+
+
+def pi_bridge_mcp_entry(url: str, token: str) -> dict[str, Any]:
+    """Bridge's entry in a Pi worker's mcp.json. The worker token header names a variable that
+    worker_env always sets: Pi refuses to connect when a header's variable is unset.
+    `direct` exposure, because Pi's default (codemode) hides the tools from the model."""
+    return {
+        "url": url,
+        "exposure": "direct",
+        "headers": {"Authorization": f"Bearer {token}", "X-Bridge-Task": "${BRIDGE_TASK_TOKEN}"},
+    }
+
+
+def write_pi_policy(
+    path: Path,
+    *,
+    deny: Sequence[str],
+    write_roots: Sequence[Path | str],
+    protected: Sequence[Path | str] = (),
+) -> Path:
+    """Write the Pi guard's policy file (format: protection.py, "Pi") from Bridge's deny rules.
+
+    deny: the same deterministic rules the other harnesses get (Claude's permissions.deny plus the
+    configured cursor_deny). write_roots: where Pi's write/edit tools may write. protected: files
+    they may never write. Paths are stored resolved (sandbox-exec and the guard both compare real
+    paths); a protected file is stored under its literal and its real path. The bytes are
+    deterministic, so the SHA-256 the adapter checks only changes when the policy does. A link
+    planted at path is replaced, never followed."""
+    policy = compile_pi_policy(
+        deny,
+        write_roots=[_real(p) for p in write_roots],
+        protected=list(dict.fromkeys(q for p in protected for q in (_absolute(p), _real(p)))),
+    )
+    if path.is_symlink():
+        path.unlink()
+    return _write_json(path, policy)
+
+
+def _absolute(path: Path | str) -> str:
+    return os.path.abspath(os.path.expanduser(os.fspath(path)))
+
+
+def _real(path: Path | str) -> str:
+    return os.path.realpath(os.path.expanduser(os.fspath(path)))
+
+
+def _load_json_object(path: Path) -> dict[str, Any]:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return dict(loaded) if isinstance(loaded, dict) else {}
+
+
+def _write_private_json(path: Path, data: Any) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(data, indent=2) + "\n")
+    return path
 
 
 def cursor_project_slug(path: Path) -> str:

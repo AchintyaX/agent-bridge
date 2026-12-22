@@ -391,8 +391,7 @@ async def test_activity_cursor_and_missing_log(env: SimpleNamespace) -> None:
     log.write_text("".join(json.dumps(o) + "\n" for o in lines))
     events = (await env.http.get("/api/tasks/t-cu/activity", headers=BEARER)).json()["events"]
     assert events == [
-        {"kind": "tool_started", "summary": "shell ls -la"},
-        {"kind": "tool_completed", "summary": "shell ok"},
+        {"kind": "tool_started", "summary": "shell ls -la"},  # its successful completion folds in
         {"kind": "result", "error": True, "summary": "error"},
     ]
 
@@ -805,3 +804,24 @@ async def test_exit_signal_releases_pending_wait_task(bridge_home: Path, monkeyp
         if not serve_task.done():
             srv.should_exit = True
             await asyncio.wait_for(serve_task, 10)
+
+
+async def test_activity_pi_shows_what_matters(env: SimpleNamespace) -> None:
+    """A Pi log as the runner writes it (through PiAdapter.log_line): the guard notice, tool calls,
+    failed calls with the guard's reason, and the result. Successful completions fold away."""
+    from bridge.adapters.pi import PiAdapter
+
+    task = add_task(env, "t-pi", harness=Harness.PI)
+    log = paths.task_log_file(task.id)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    adapter = PiAdapter()
+    raw = (Path(__file__).parent / "fixtures" / "pi_guard_block.jsonl").read_text().splitlines()
+    log.write_text("".join(f"{kept}\n" for line in raw if (kept := adapter.log_line(line)) is not None))
+    events = (await env.http.get("/api/tasks/t-pi/activity", headers=BEARER)).json()["events"]
+    kinds = [e["kind"] for e in events]
+    assert kinds[:2] == ["init", "notice"] and kinds[-1] == "result"
+    assert events[1]["summary"].startswith("Bridge guard active (policy 385fd1b0a5ab")
+    failed = [e["summary"] for e in events if e["kind"] == "tool_completed"]
+    assert any(s.startswith("bash failed: Bridge: git push is not allowed") for s in failed)
+    assert all("failed" in s for s in failed)  # successes don't get a line of their own
+    assert sum(k == "tool_started" for k in kinds) > len(failed)

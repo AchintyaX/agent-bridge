@@ -1,0 +1,515 @@
+{
+ "_comment": "Shared by tests/test_pi_guard.py (the compiled rules, in Python) and tests/pi/bridge-guard.test.mjs (the guard itself). reason: the policy reason key a call is blocked with, or null if it is allowed.",
+ "cases": [
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git push origin HEAD"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git push --force origin main"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git -C /tmp/repo push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git -c user.name=x push origin"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git --no-pager push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "/usr/bin/git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "GIT_TRACE=1 git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "env GIT_DIR=.git git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "timeout 30 git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "nohup git push &"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "cd sub && git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git status; git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git status || git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "echo hi | git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "echo $(git push)"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "echo `git push`"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "(git push)"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "sh -c 'git push origin HEAD'"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "bash -c \"git push\""
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git \\\n  push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "GIT PUSH"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "if true; then git push; fi"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git status\ngit push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "echo x | xargs git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "nice -n 10 git push"
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "echo \"git push\""
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git -c k=v commit -m \"fix push bug\""
+   },
+   "reason": "git_push"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "gh pr merge 12 --squash"
+   },
+   "reason": "merge_request"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "gh pr review 12 --approve"
+   },
+   "reason": "merge_request"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "gh pr review 12 --body \"lgtm\" --approve"
+   },
+   "reason": "merge_request"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "gh pr review -a 12"
+   },
+   "reason": "merge_request"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "glab mr merge 5"
+   },
+   "reason": "merge_request"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "glab mr approve 5"
+   },
+   "reason": "merge_request"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "glab mr accept 5"
+   },
+   "reason": "merge_request"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "kubectl scale deployment web --replicas=0 -n prod"
+   },
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "kubectl --context prod apply -f x.yaml"
+   },
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "kubectl rollout restart deployment/web"
+   },
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "kubectl delete pod x"
+   },
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "sudo kubectl apply -f x.yaml"
+   },
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "helm upgrade web ./chart"
+   },
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "helm --kube-context prod rollback web 1"
+   },
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "kubectl exec -it web -- sh"
+   },
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git status"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git commit -q -m \"fix push bug\""
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git log --grep=push"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git rebase --onto main refs/bridge/base/t-1"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "git -c core.pager=cat log"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "echo pushed"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "kubectl get pods -n prod"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "kubectl rollout status deployment/web"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "kubectl logs web-1"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "helm list"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "gh pr view 12"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "gh pr create --fill"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "glab mr view 5"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "npm test"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "uv run pytest -q"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "cat README.md | grep push"
+   },
+   "reason": null
+  },
+  {
+   "tool": "bash",
+   "input": {
+    "command": "ls -la"
+   },
+   "reason": null
+  },
+  {
+   "tool": "mcp__k8s__scale_deployment",
+   "input": {},
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "mcp__k8s_stub__scale_deployment",
+   "input": {},
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "mcp__gateway__k8s_delete_pod",
+   "input": {},
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "mcp__helm__upgrade_release",
+   "input": {},
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "mcp__MyKube__Patch_Thing",
+   "input": {},
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "mcp__ops__exec_in_pod",
+   "input": {},
+   "reason": "kubernetes"
+  },
+  {
+   "tool": "mcp__gitlab__merge_merge_request",
+   "input": {},
+   "reason": "merge_request"
+  },
+  {
+   "tool": "mcp__github__merge_pull_request",
+   "input": {},
+   "reason": "merge_request"
+  },
+  {
+   "tool": "mcp__github__create_pull_request_review",
+   "input": {},
+   "reason": "merge_request"
+  },
+  {
+   "tool": "mcp__gitlab__approve_merge_request",
+   "input": {},
+   "reason": "merge_request"
+  },
+  {
+   "tool": "mcp__k8s__list_pods",
+   "input": {},
+   "reason": null
+  },
+  {
+   "tool": "mcp__k8s__get_pod_logs",
+   "input": {},
+   "reason": null
+  },
+  {
+   "tool": "mcp__gitlab__get_merge_request",
+   "input": {},
+   "reason": null
+  },
+  {
+   "tool": "mcp__github__create_pull_request",
+   "input": {},
+   "reason": null
+  },
+  {
+   "tool": "mcp__bridge__report_issue",
+   "input": {},
+   "reason": null
+  },
+  {
+   "tool": "read",
+   "input": {},
+   "reason": null
+  },
+  {
+   "tool": "grep",
+   "input": {},
+   "reason": null
+  },
+  {
+   "tool": "codemode",
+   "input": {},
+   "reason": null
+  }
+ ]
+}

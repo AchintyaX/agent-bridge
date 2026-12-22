@@ -1,6 +1,6 @@
 ---
 name: bridge-status
-description: Check on or cancel tasks delegated through Bridge (the local server that runs Cursor / Claude Code workers). Use when the user asks "how's the task going", "what's running", "is it done", "why is it stuck", or "cancel/stop the task".
+description: Check on or cancel tasks delegated through Bridge (the local server that runs Claude Code / Cursor / Pi workers). Use when the user asks "how's the task going", "what's running", "is it done", "why is it stuck", or "cancel/stop the task".
 ---
 
 # Check Bridge tasks

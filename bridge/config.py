@@ -20,8 +20,10 @@ class Config:
     verify_timeout_s: int = 600  # per verification command
     claude_bin: str = "claude"
     cursor_bin: str = "agent"
+    pi_bin: str = "pi"
     claude_model: str | None = None  # None = CLI default
     cursor_model: str | None = None
+    pi_model: str | None = None  # None = the model in your Pi settings
     prod_protection: bool = True  # D2: the only opt-out for M13
     claude_hard_deny: list[str] = field(default_factory=lambda: list(DEFAULT_CLAUDE_HARD_DENY))
     cursor_deny: list[str] = field(default_factory=lambda: list(DEFAULT_CURSOR_DENY))
@@ -39,11 +41,16 @@ _COMMENTS: dict[str, str] = {
     "verify_timeout_s": "Time limit in seconds for each verification command.",
     "claude_bin": "Claude Code CLI binary (name on PATH or absolute path).",
     "cursor_bin": "Cursor Agent CLI binary (`agent` or `cursor-agent`, or an absolute path).",
+    "pi_bin": "Pi coding agent CLI binary (name on PATH or absolute path).",
     "claude_model": "Default --model for Claude Code workers. Leave unset to use the CLI's own default.",
     "cursor_model": "Default --model for Cursor workers. Leave unset to use the CLI's own default.",
+    "pi_model": "Default --model for Pi workers (provider/id). Leave unset to use the default in your Pi settings.",
     "prod_protection": "Block prod-mutating actions in workers. Setting false is the only way to opt out.",
     "claude_hard_deny": "Rules passed to Claude's autoMode.hard_deny (used while prod_protection is on).",
-    "cursor_deny": "Patterns passed to Cursor's permissions.deny (used while prod_protection is on).",
+    "cursor_deny": (
+        "Patterns passed to Cursor's permissions.deny (used while prod_protection is on). "
+        "Pi workers' guard enforces them too, with Claude's built-in deny rules."
+    ),
     "extra_write_paths": "Extra absolute paths every worker sandbox may write to.",
     "cursor_worktree_mcp_servers": (
         "Extra MCP servers written into each Cursor worktree's .cursor/mcp.json. "

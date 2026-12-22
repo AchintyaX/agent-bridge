@@ -142,7 +142,12 @@ def build_profile(
         _subpath(_real(f"{home}/.npm")),
     ]
     if harness == Harness.CURSOR:
-        rules.append(_subpath(_real(f"{home}/.cursor")))
+        rules += [
+            _subpath(_real(f"{home}/.cursor")),
+            # Cursor's persistent-session state, at a fixed /tmp path (TMPDIR is ignored). The CLI
+            # creates it on every --resume, so without it a rebase retry crashes with EPERM.
+            _subpath(f"/private/tmp/cursor-agent-persist-{os.getuid()}"),
+        ]
     elif harness == Harness.CLAUDE:
         rules += [
             _subpath(_real(f"{home}/.claude")),
@@ -150,6 +155,13 @@ def build_profile(
             _subpath(f"/private/tmp/claude-{os.getuid()}"),
             _regex("^/private/tmp/claude-[0-9a-f]+-cwd$"),
         ]
+    elif harness == Harness.PI:
+        # Pi's own folders are per-task (runtime_write_paths). Only the shared login files are
+        # written in ~/.pi/agent: through the per-task symlinks, with proper-lockfile's
+        # `<file>.lock` folder next to them. Nothing else there, so a worker can't install an
+        # extension or skill into the user's own Pi.
+        pi_agent = _re_escape(_real(f"{home}/.pi/agent"))
+        rules.append(_regex(f"^{pi_agent}/(auth|mcp-auth)\\.json(\\.lock)?$"))
     rules += [_subpath(_real(p)) for p in extra_write_paths or []]
 
     locked: list[str] = []
@@ -205,11 +217,14 @@ def worker_env(
     cursor_config_dir: Path | None = None,
     excludes_file: Path | None = None,
 ) -> dict[str, str]:
-    """Copy of base_env with: ANTHROPIC_API_KEY removed; BRIDGE_TASK_TOKEN set; git gc.auto=0 (and
+    """Copy of base_env with: ANTHROPIC_API_KEY removed (kept for Pi, whose Anthropic provider
+    may use it); BRIDGE_TASK_TOKEN set; git gc.auto=0 (and
     core.excludesFile=<excludes_file> when given) via GIT_CONFIG_COUNT/KEY/VALUE; TMPPREFIX under
-    the per-user temp dir; CURSOR_CONFIG_DIR for Cursor."""
+    the per-user temp dir; CURSOR_CONFIG_DIR for Cursor; PI_OFFLINE=1 for Pi (no startup calls to
+    pi.dev, no model-catalog writes), with Pi's own folder overrides removed (Bridge passes flags)."""
     env = dict(base_env)
-    env.pop("ANTHROPIC_API_KEY", None)
+    if harness != Harness.PI:
+        env.pop("ANTHROPIC_API_KEY", None)
     env["BRIDGE_TASK_TOKEN"] = worker_token
 
     try:
@@ -233,4 +248,8 @@ def worker_env(
         env["CURSOR_CONFIG_DIR"] = str(cursor_config_dir)
     else:
         env.pop("CURSOR_CONFIG_DIR", None)
+    if harness == Harness.PI:
+        env["PI_OFFLINE"] = "1"
+        for name in ("PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"):
+            env.pop(name, None)
     return env

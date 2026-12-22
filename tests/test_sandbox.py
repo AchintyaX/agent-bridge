@@ -98,6 +98,8 @@ def test_profile_harness_specific(tmp_path, fake_user_dirs):
     assert f"/private/tmp/claude-{os.getuid()}" in claude
     assert '"^/private/tmp/claude-[0-9a-f]+-cwd$"' in claude
     assert f'(subpath "{os.path.realpath(home + "/.cursor")}")' not in claude
+    persist = f'(subpath "/private/tmp/cursor-agent-persist-{os.getuid()}")'
+    assert persist in cursor and persist not in claude and persist not in _profile(d, Harness.PI)
 
 
 def test_profile_resolves_and_escapes(tmp_path, fake_user_dirs):
@@ -282,3 +284,72 @@ def test_profile_grants_runtime_dir_contents_not_the_dir(tmp_path, fake_user_dir
     real = os.path.realpath(d["runtime"]) + "/cursor-config"
     assert f'(subpath "{real}")' not in text
     assert "/cursor-config/" in text
+
+
+# --- Pi ---------------------------------------------------------------------------------------
+
+
+def _pi_layout(tmp_path: Path, monkeypatch) -> dict[str, Path]:
+    """A fake home with ~/.pi/agent, and the per-task Pi folders Bridge creates before a launch."""
+    home = tmp_path / "home"
+    agent = home / ".pi" / "agent"
+    (agent / "extensions").mkdir(parents=True)
+    (agent / "auth.json").write_text("{}")
+    monkeypatch.setenv("HOME", str(home))
+    d = _layout(tmp_path)
+    d["agent"] = agent
+    d["pi_dir"] = d["runtime"] / "pi-agent"
+    d["pi_sessions"] = d["runtime"] / "pi-sessions"
+    for p in (d["pi_dir"], d["pi_sessions"]):
+        p.mkdir()
+    (d["pi_dir"] / "mcp.json").write_text("{}")
+    (d["pi_dir"] / "auth.json").symlink_to(agent / "auth.json")
+    return d
+
+
+def _pi_profile(d: dict[str, Path]) -> str:
+    return _profile(
+        d,
+        Harness.PI,
+        runtime_write_paths=[d["pi_dir"], d["pi_sessions"]],
+        protected_files=[d["runtime"] / "profile.sb", d["pi_dir"] / "mcp.json", d["pi_dir"] / "settings.json"],
+    )
+
+
+def test_pi_profile_grants_only_the_shared_login_files(tmp_path, fake_user_dirs, monkeypatch):
+    d = _pi_layout(tmp_path, monkeypatch)
+    text = _pi_profile(d)
+    agent = os.path.realpath(d["agent"])
+    assert "(auth|mcp-auth)" in text and "json(" in text
+    assert f'(subpath "{agent}")' not in text and f'(subpath "{os.path.realpath(d["agent"].parent)}")' not in text
+    assert "/.cursor\")" not in text.split(";; Lock")[0] and "/.claude\")" not in text.split(";; Lock")[0]
+    assert "/pi-agent/" in text and "/pi-sessions/" in text
+
+
+def test_worker_env_for_pi(tmp_path, fake_user_dirs):
+    base = {"ANTHROPIC_API_KEY": "k", "PI_CODING_AGENT_DIR": "/elsewhere", "PI_CODING_AGENT_SESSION_DIR": "/x"}
+    env = sandbox.worker_env(base_env=base, harness=Harness.PI, worker_token="tok")
+    assert env["PI_OFFLINE"] == "1" and env["BRIDGE_TASK_TOKEN"] == "tok"
+    assert env["ANTHROPIC_API_KEY"] == "k"  # Pi's Anthropic provider may read it
+    assert "PI_CODING_AGENT_DIR" not in env and "PI_CODING_AGENT_SESSION_DIR" not in env
+    assert "PI_OFFLINE" not in sandbox.worker_env(base_env={}, harness=Harness.CLAUDE, worker_token="t")
+
+
+@darwin_only
+def test_pi_worker_sandbox(tmp_path, fake_user_dirs, monkeypatch):
+    """A Pi worker writes its task folders and the shared login file (through the per-task
+    link), but not the rest of ~/.pi/agent, its protected MCP config, or the folder entries."""
+    d = _pi_layout(tmp_path, monkeypatch)
+    profile = _pi_profile(d)
+    assert _sh_write(profile, tmp_path, d["pi_sessions"] / "s.jsonl")
+    assert _sh_write(profile, tmp_path, d["pi_dir"] / "trust.json")
+    assert _sh_write(profile, tmp_path, d["pi_dir"] / "auth.json")  # lands in ~/.pi/agent/auth.json
+    assert (d["agent"] / "auth.json").read_text() == "hi\n"
+    lock = _run_sandboxed(profile, tmp_path, ["/bin/mkdir", str(d["agent"] / "auth.json.lock")])
+    assert lock.returncode == 0, lock.stderr  # proper-lockfile's lock folder
+    assert not _sh_write(profile, tmp_path, d["agent"] / "extensions" / "evil.ts")
+    assert not _sh_write(profile, tmp_path, d["agent"] / "settings.json")
+    assert not _sh_write(profile, tmp_path, d["pi_dir"] / "mcp.json")
+    assert (d["pi_dir"] / "mcp.json").read_text() == "{}"
+    moved = _run_sandboxed(profile, tmp_path, ["/bin/mv", str(d["pi_dir"]), str(d["docs"] / "stash")])
+    assert moved.returncode != 0 and d["pi_dir"].is_dir()

@@ -20,13 +20,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from bridge import gitflow, harness_config, paths, prompt, sandbox, verifier
+from bridge import doctor, gitflow, harness_config, paths, prompt, sandbox, verifier
 from bridge import store as store_mod
 from bridge.adapters import get_adapter
 from bridge.adapters.base import Adapter, LaunchSpec
+from bridge.adapters.pi import GUARD_PATH as PI_GUARD_PATH
 from bridge.config import Config
 from bridge.docswatch import DocsWatcher
 from bridge.models import DocsEntry, ErrorInfo, ErrorKind, Harness, Task, TaskSpec, TaskState
+from bridge.protection import DEFAULT_CLAUDE_PERMISSION_DENY
 from bridge.store import TaskStore
 
 log = logging.getLogger(__name__)
@@ -35,6 +37,8 @@ _ACTIVE_STATES = (TaskState.QUEUED, TaskState.RUNNING, TaskState.VERIFYING, Task
 _STDERR_TAIL_BYTES = 8192
 _WORKTREE_MCP = ".cursor/mcp.json"  # W3 file Bridge writes into Cursor worktrees; never to be committed
 _STATUS_LINES_SHOWN = 20
+# Repo skill folders a Pi worker loads with --skill (repo .pi/ itself stays untrusted).
+_PI_REPO_SKILL_DIRS = (".agents/skills", ".pi/skills")
 
 
 class SubmitError(Exception):
@@ -64,6 +68,11 @@ class _RunContext:
     cursor_dir: Path | None
     adapter: Adapter
     watcher: DocsWatcher
+    pi_dir: Path | None = None  # Pi: the Bridge-owned --agent-dir
+    pi_sessions: Path | None = None  # Pi: --session-dir
+    pi_policy: Path | None = None  # Pi: guard policy file (None while prod protection is off)
+    pi_skill_dirs: tuple[Path, ...] = ()
+    run_adapter: Adapter | None = None  # the adapter copy for the current worker process (for_run)
     forbidden_paths: list[str] = field(default_factory=list)  # files Bridge wrote into the worktree
     mcp_auth_linked: bool = False  # W4 link created for this worktree
     stderr_tail: bytearray = field(default_factory=bytearray)
@@ -328,7 +337,11 @@ class TaskService:
 
     def _adapter(self, harness: Harness) -> Adapter:
         if harness not in self._adapters:
-            binary = self._config.claude_bin if harness is Harness.CLAUDE else self._config.cursor_bin
+            binary = {
+                Harness.CLAUDE: self._config.claude_bin,
+                Harness.CURSOR: self._config.cursor_bin,
+                Harness.PI: self._config.pi_bin,
+            }[harness]
             self._adapters[harness] = get_adapter(harness, binary=binary)
         return self._adapters[harness]
 
@@ -410,8 +423,16 @@ class TaskService:
             cursor_dir: Path | None = None
             forbidden: list[str] = []
             linked = False
+            pi_dir = pi_sessions = pi_policy = None
+            pi_skill_dirs: tuple[Path, ...] = ()
             if spec.harness is Harness.CLAUDE:
                 settings_path = runtime / "claude-settings.json"
+            elif spec.harness is Harness.PI:
+                pi_dir = runtime / "pi-agent"
+                pi_sessions = runtime / "pi-sessions"
+                pi_sessions.mkdir(exist_ok=True)
+                pi_policy = runtime / "pi-policy.json" if cfg.prod_protection else None
+                pi_skill_dirs = tuple(info.path / d for d in _PI_REPO_SKILL_DIRS if (info.path / d).is_dir())
             else:
                 cursor_dir = runtime / "cursor-config"
                 linked = harness_config.link_cursor_mcp_auth(source_repo=repo, worktree=info.path) is not None
@@ -433,7 +454,11 @@ class TaskService:
             )
             instructions = await asyncio.to_thread(gitflow.uncommitted_instruction_text, repo)
             worker_prompt = prompt.build_worker_prompt(task, instructions)
-            model = spec.model or (cfg.claude_model if spec.harness is Harness.CLAUDE else cfg.cursor_model)
+            model = spec.model or {
+                Harness.CLAUDE: cfg.claude_model,
+                Harness.CURSOR: cfg.cursor_model,
+                Harness.PI: cfg.pi_model,
+            }[spec.harness]
             adapter = self._adapter(spec.harness)
         except Exception as e:  # noqa: BLE001 - any setup failure means: don't start the worker
             self._setup_failed(task, e)
@@ -461,6 +486,10 @@ class TaskService:
             watcher=watcher,
             forbidden_paths=forbidden,
             mcp_auth_linked=linked,
+            pi_dir=pi_dir,
+            pi_sessions=pi_sessions,
+            pi_policy=pi_policy,
+            pi_skill_dirs=pi_skill_dirs,
         )
 
     def _setup_failed(self, task: Task, e: Exception) -> None:
@@ -490,6 +519,17 @@ class TaskService:
             if ctx.cursor_dir.is_symlink() or (ctx.cursor_dir.exists() and not ctx.cursor_dir.is_dir()):
                 ctx.cursor_dir.unlink()
             harness_config.build_cursor_config_dir(ctx.cursor_dir, protection=cfg.prod_protection, deny=cfg.cursor_deny)
+        if ctx.pi_dir is not None:
+            if ctx.pi_policy is not None and not PI_GUARD_PATH.is_file():
+                # Pi has no permission system: prod protection for Pi is Bridge's guard extension.
+                # Without it the worker must not start (fail closed).
+                raise ValueError(
+                    "prod protection is on, but Bridge's Pi guard extension is missing "
+                    f"({PI_GUARD_PATH}), so the Pi worker can't run protected. Reinstall Bridge."
+                )
+            token = doctor.read_token()
+            bridge_mcp = harness_config.pi_bridge_mcp_entry(doctor.mcp_url(cfg), token) if token else None
+            harness_config.build_pi_agent_dir(ctx.pi_dir, bridge_mcp=bridge_mcp)
         if ctx.excludes_file.is_symlink():
             ctx.excludes_file.unlink()
         ctx.excludes_file.write_text(ctx.excludes_text, encoding="utf-8")
@@ -501,13 +541,29 @@ class TaskService:
             log_file,
             log_file.with_name("worker.stderr.log"),
         ]
+        runtime_write: list[Path] = []
+        if ctx.cursor_dir is not None:
+            runtime_write.append(ctx.cursor_dir)
+        if ctx.pi_dir is not None and ctx.pi_sessions is not None:
+            runtime_write += [ctx.pi_dir, ctx.pi_sessions]
+            protected += [ctx.pi_dir / name for name in harness_config.PI_PROTECTED]
+            protected.append(ctx.pi_policy or ctx.runtime / "pi-policy.json")
+            if ctx.pi_policy is not None:
+                # The guard's rules: the same deny lists Claude and Cursor get. Pi's write/edit
+                # tools may write where the sandbox lets the worker write files of its own.
+                harness_config.write_pi_policy(
+                    ctx.pi_policy,
+                    deny=[*DEFAULT_CLAUDE_PERMISSION_DENY, *cfg.cursor_deny],
+                    write_roots=[ctx.worktree, ctx.docs_path, sandbox.user_temp_dir(), *cfg.extra_write_paths],
+                    protected=protected,
+                )
         profile_text = sandbox.build_profile(
             worktree=ctx.worktree,
             docs_path=ctx.docs_path,
             repo_common_dir=ctx.common_dir,
             task_id=task.id,
             harness=task.spec.harness,
-            runtime_write_paths=[ctx.cursor_dir] if ctx.cursor_dir is not None else [],
+            runtime_write_paths=runtime_write,
             protected_files=protected,
             extra_write_paths=cfg.extra_write_paths,
         )
@@ -537,8 +593,15 @@ class TaskService:
             model=ctx.model,
             settings_path=ctx.settings_path,
             resume_session=resume,
+            config_dir=ctx.pi_dir,
+            session_dir=ctx.pi_sessions,
+            policy_path=ctx.pi_policy,
+            skill_dirs=ctx.pi_skill_dirs,
         )
-        argv = sandbox.wrap_argv(ctx.adapter.build_argv(launch), ctx.profile)
+        # Adapters that keep per-run state (Pi) get a fresh copy for this process.
+        for_run = getattr(ctx.adapter, "for_run", None)
+        ctx.run_adapter = for_run() if callable(for_run) else ctx.adapter
+        argv = sandbox.wrap_argv(ctx.run_adapter.build_argv(launch), ctx.profile)
         log_file = paths.task_log_file(task.id)
         log_file.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -609,7 +672,7 @@ class TaskService:
             # Claude reports usage-limit / API errors as a result event, not on stderr (M9).
             stderr_tail = f"{stderr_tail.rstrip()}\n{ctx.result_error_text}".lstrip()
         returncode = proc.returncode if proc.returncode is not None else -1
-        error = ctx.adapter.classify_exit(
+        error = (ctx.run_adapter or ctx.adapter).classify_exit(
             returncode, saw_result.is_set(), stderr_tail, result_is_error=ctx.result_is_error
         )
         if error is not None:
@@ -657,15 +720,23 @@ class TaskService:
                     lines, buf = [buf], b""
                 else:
                     break
+                log_line = getattr(ctx.run_adapter or ctx.adapter, "log_line", None)
                 for raw in lines:
-                    log_fh.write(raw + b"\n")
-                    self._handle_line(task, ctx, raw.decode("utf-8", errors="replace").rstrip("\r"), saw_result)
+                    line = raw.decode("utf-8", errors="replace").rstrip("\r")
+                    if callable(log_line):
+                        kept = log_line(line)
+                        if kept is not None:
+                            log_fh.write(kept.encode("utf-8") + b"\n")
+                    else:
+                        log_fh.write(raw + b"\n")
+                    self._handle_line(task, ctx, line, saw_result)
                 log_fh.flush()
 
     def _handle_line(self, task: Task, ctx: _RunContext, line: str, saw_result: asyncio.Event) -> None:
         if not line.strip() or task.state.terminal:
             return
-        for event in ctx.adapter.parse_line(line):
+        adapter = ctx.run_adapter or ctx.adapter
+        for event in adapter.parse_line(line):
             if event.kind == "result":
                 saw_result.set()
                 ctx.result_is_error = bool(event.data.get("is_error"))  # the last result counts
@@ -675,7 +746,7 @@ class TaskService:
                 if session_id and session_id != task.session_id:
                     task.session_id = str(session_id)
                     self._save(task)
-            error = ctx.adapter.check_event(event)
+            error = adapter.check_event(event)
             if error is not None:
                 self._fail_with(task, error)
                 self._spawn(self._kill(task.id))

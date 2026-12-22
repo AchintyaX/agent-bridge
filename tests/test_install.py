@@ -321,3 +321,116 @@ def test_purge_refuses_unsafe_bridge_home(fake, monkeypatch, tmp_path, target):
     assert install.uninstall(purge=True) == 1
     assert deleted == []
     assert (outside / "precious").exists()
+
+
+# --- Pi ----------------------------------------------------------------------------------------
+
+PI_ENTRY_URL = "http://127.0.0.1:7878/mcp"
+
+
+@pytest.fixture
+def pi(fake) -> FakeSystem:
+    fake.which.update({"pi": "/fake/pi-bin/pi", "node": "/fake/node-bin/node"})
+    return fake
+
+
+def test_pi_skipped_when_absent(fake, capsys):
+    make_skills(fake.skills_src, "bridge-delegate")
+    assert install.setup() == 0
+    assert not (home() / ".pi").exists()
+    assert "Pi: not installed" in capsys.readouterr().out
+
+
+def test_pi_mcp_created_private_without_task_header(pi):
+    assert install.setup() == 0
+    f = home() / ".pi/agent/mcp.json"
+    assert json.loads(f.read_text()) == {
+        "mcpServers": {
+            "bridge": {
+                "url": PI_ENTRY_URL,
+                "exposure": "direct",
+                "headers": {"Authorization": f"Bearer {token()}"},
+            }
+        }
+    }
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600  # it holds the token
+    assert list(f.parent.glob("mcp.json.bak-*")) == []
+
+
+def test_pi_mcp_merge_preserves_and_backs_up(pi):
+    agent = home() / ".pi/agent"
+    agent.mkdir(parents=True)
+    original = {"mcpServers": {"gh": {"command": "gh-mcp"}, "bridge": {"url": "old"}}, "settings": {"x": 1}}
+    (agent / "mcp.json").write_text(json.dumps(original))
+    (agent / "mcp.json").chmod(0o640)
+    install.setup()
+    data = json.loads((agent / "mcp.json").read_text())
+    assert data["settings"] == {"x": 1}
+    assert data["mcpServers"]["gh"] == {"command": "gh-mcp"}
+    assert data["mcpServers"]["bridge"]["exposure"] == "direct"
+    assert "X-Bridge-Task" not in data["mcpServers"]["bridge"]["headers"]
+    assert stat.S_IMODE((agent / "mcp.json").stat().st_mode) == 0o640  # the user's mode is kept
+    backups = list(agent.glob("mcp.json.bak-*"))
+    assert len(backups) == 1 and json.loads(backups[0].read_text()) == original
+
+
+def test_pi_config_folder_without_cli_still_configured(fake):
+    (home() / ".pi/agent").mkdir(parents=True)
+    install.setup()
+    assert (home() / ".pi/agent/mcp.json").exists()
+
+
+def test_pi_invalid_mcp_json_untouched(pi):
+    agent = home() / ".pi/agent"
+    agent.mkdir(parents=True)
+    (agent / "mcp.json").write_text("{nope")
+    assert install.setup() == 1
+    assert (agent / "mcp.json").read_text() == "{nope"
+
+
+def test_pi_skills_installed_next_to_the_users(pi):
+    make_skills(pi.skills_src, "bridge-delegate", "bridge-status")
+    mine = home() / ".pi/agent/skills/grill-me"
+    mine.mkdir(parents=True)
+    assert install.setup() == 0
+    skills = home() / ".pi/agent/skills"
+    for name in ("bridge-delegate", "bridge-status"):
+        assert (skills / name / "SKILL.md").exists()
+        assert (skills / name / ".bridge-version").read_text().strip() == bridge.__version__
+    assert mine.is_dir()
+    assert (home() / ".claude/skills/bridge-delegate/SKILL.md").exists()  # Claude's copy too
+
+
+def test_launchd_path_has_pi_and_node(pi):
+    install.setup()
+    plist = plistlib.loads((home() / "Library/LaunchAgents/io.github.achintyax.agent-bridge.plist").read_bytes())
+    path = plist["EnvironmentVariables"]["PATH"].split(":")
+    assert "/fake/pi-bin" in path and "/fake/node-bin" in path
+
+
+def test_pi_setup_is_idempotent(pi):
+    make_skills(pi.skills_src, "bridge-delegate")
+    assert install.setup() == 0
+    snapshot = {p: p.read_bytes() for p in (home() / ".pi").rglob("*") if p.is_file()}
+    assert install.setup() == 0
+    assert {p: p.read_bytes() for p in (home() / ".pi").rglob("*") if p.is_file()} == snapshot
+
+
+def test_uninstall_removes_pi_entry_and_skills_only(pi):
+    make_skills(pi.skills_src, "bridge-delegate")
+    agent = home() / ".pi/agent"
+    agent.mkdir(parents=True)
+    (agent / "mcp.json").write_text(json.dumps({"mcpServers": {"gh": {"command": "gh-mcp"}}}))
+    mine = agent / "skills/bridge-mine"  # no .bridge-version: not Bridge's
+    mine.mkdir(parents=True)
+    install.setup()
+
+    assert install.uninstall() == 0
+    assert json.loads((agent / "mcp.json").read_text()) == {"mcpServers": {"gh": {"command": "gh-mcp"}}}
+    assert not (agent / "skills/bridge-delegate").exists()
+    assert mine.is_dir()
+
+
+def test_uninstall_without_pi_leaves_no_pi_folder(fake):
+    assert install.uninstall() == 0
+    assert not (home() / ".pi").exists()
