@@ -17,4 +17,8 @@ def get_adapter(harness: Harness, *, binary: str | None = None):
         from bridge.adapters.pi import PiAdapter
 
         return PiAdapter(binary=binary or "pi")
+    if harness is Harness.CODEX:
+        from bridge.adapters.codex import CodexAdapter
+
+        return CodexAdapter(binary=binary or "codex")
     raise ValueError(f"unknown harness {harness!r}")

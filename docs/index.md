@@ -11,7 +11,7 @@ hide:
 
 # agent-bridge
 
-<p class="ab-tagline">Let Claude Code, Cursor and Pi hand work to each other, and get it back verified and merged.</p>
+<p class="ab-tagline">Let Claude Code, Cursor, Pi and Codex hand work to each other, and get it back verified and merged.</p>
 
 [Get started](installation.md){ .md-button .md-button--primary }
 [View on GitHub](https://github.com/AchintyaX/agent-bridge){ .md-button }
@@ -61,7 +61,7 @@ agent-bridge (command: `bridge`) is a small local server. One coding agent, the 
 
 You're in Claude Code and want Cursor to take a side task, or the other way round, or you want [Pi](https://pi.dev) on it, without babysitting a second window. Doing it by hand means copy-pasting context, watching the other agent, checking its work, and merging it. Bridge does that loop for you:
 
-- **Native delegation.** Claude Code, Cursor and Pi all talk to Bridge over MCP. You just say *"delegate this to Cursor: …"*.
+- **Native delegation.** Claude Code, Cursor, Pi and Codex all talk to Bridge over MCP. You just say *"delegate this to Cursor: …"*.
 - **Isolated.** Each task gets its own git worktree and branch, so parallel tasks don't collide with you or each other.
 - **Contained.** Every worker runs inside a `sandbox-exec` profile: it can read anything except Bridge's own token and task database, but in your repo it can write only its worktree, its notes folder and its own git branch. (It can also write a few places the CLIs need, such as their own settings folders; see [Safety](safety.md).)
 - **Verified.** A worker saying "done" isn't success. Bridge runs the task's verification commands on its own and merges only if they all pass.
@@ -72,7 +72,7 @@ You're in Claude Code and want Cursor to take a side task, or the other way roun
 ```mermaid
 flowchart LR
     subgraph You
-        C["Caller<br/>Claude Code, Cursor or Pi"]
+        C["Caller<br/>Claude Code, Cursor, Pi or Codex"]
     end
     subgraph B["Bridge server (127.0.0.1)"]
         S[Task store]
@@ -82,7 +82,7 @@ flowchart LR
         M[Merger]
     end
     subgraph W["sandbox-exec"]
-        X["Worker<br/>claude -p / agent -p / pi --mode json<br/>in ~/.bridge/worktrees/&lt;id&gt;"]
+        X["Worker<br/>claude -p / agent -p / pi --mode json / codex exec<br/>in ~/.bridge/worktrees/&lt;id&gt;"]
     end
     C -- "MCP: submit_task, wait_task" --> S
     S --> R --> X

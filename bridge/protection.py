@@ -397,3 +397,64 @@ def compile_pi_policy(
             "protected": list(dict.fromkeys(str(p) for p in protected)),
         },
     }
+
+
+# --- Codex ----------------------------------------------------------------------------------------
+# Codex CLI (https://github.com/openai/codex) has two layers Bridge can use, both in the per-task
+# CODEX_HOME that harness_config.build_codex_home writes:
+#   * Exec policy: `.rules` files in `$CODEX_HOME/rules/`, Starlark `prefix_rule(pattern=[...],
+#     decision="forbidden", justification=...)`. A command whose argv starts with the pattern's
+#     tokens is refused, whatever the approval policy. Tokens are matched exactly, so a prefix
+#     rule can't see past global options (`git -C dir push`) or a later flag
+#     (`gh pr review 12 --approve`): weaker than Claude's and Cursor's globs. The patterns below
+#     come from the same vocabulary as the other harnesses' lists.
+#   * MCP: Codex has no pattern deny for MCP tools (only exact `enabled_tools`/`disabled_tools`
+#     per server), so while prod protection is on, Bridge disables every user MCP server in a
+#     Codex worker except those named in `codex_allowed_mcp_servers` (their own `disabled_tools`
+#     still apply). See docs/safety.md.
+# As for the other harnesses, a shell command is arbitrary code: the sandbox-exec profile stays
+# the write boundary.
+
+CODEX_RULES_FILE = "bridge.rules"
+
+
+def _codex_prefixes() -> list[tuple[list[str], str]]:
+    out: list[tuple[list[str], str]] = [
+        (["git", "push"], "git_push"),
+        (["gh", "pr", "merge"], "merge_request"),
+        (["gh", "pr", "review", "--approve"], "merge_request"),
+        (["gh", "pr", "review", "-a"], "merge_request"),
+        (["glab", "mr", "merge"], "merge_request"),
+        (["glab", "mr", "accept"], "merge_request"),
+        (["glab", "mr", "approve"], "merge_request"),
+    ]
+    out += [(["kubectl", *verb.split()], "kubernetes") for verb in _KUBECTL_VERBS]
+    out += [(["helm", *verb.split()], "kubernetes") for verb in _HELM_VERBS]
+    return out
+
+
+def codex_exec_rules() -> str:
+    """The text of `$CODEX_HOME/rules/bridge.rules` (Codex exec policy, Starlark)."""
+    lines = [
+        "# Written by Bridge for this task (prod protection). Rewritten before every launch;",
+        "# edits are lost. Opt out only with `prod_protection = false` in ~/.bridge/config.toml.",
+        "",
+    ]
+    for tokens, reason in _codex_prefixes():
+        lines += [
+            "prefix_rule(",
+            f"    pattern = {_starlark_list(tokens)},",
+            '    decision = "forbidden",',
+            f"    justification = {_starlark_str(PI_REASONS[reason])},",
+            ")",
+            "",
+        ]
+    return "\n".join(lines)
+
+
+def _starlark_str(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _starlark_list(items: Sequence[str]) -> str:
+    return "[" + ", ".join(_starlark_str(i) for i in items) + "]"

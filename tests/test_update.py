@@ -79,7 +79,7 @@ def test_upgrades_runs_setup_and_restarts_an_idle_server(fake, capsys) -> None:
     assert ["tool", "upgrade", "agent-bridge"] in fake.calls and ["bridge", "setup"] in fake.calls
     assert fake.calls.index(["tool", "upgrade", "agent-bridge"]) < fake.calls.index(["bridge", "setup"])
     assert fake.restarts == [NEW] and f"Server: restarted; it runs 0.1.0 @ {NEW[:10]}." in out
-    assert "Restart open Claude Code, Cursor and Pi sessions" in out
+    assert "Restart open Claude Code, Cursor, Pi and Codex sessions" in out
 
 
 def test_setup_finds_the_tool_bridge_first(fake, monkeypatch) -> None:

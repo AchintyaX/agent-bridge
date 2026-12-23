@@ -165,5 +165,5 @@ def main(*, force: bool) -> int:
             else:
                 print(f"Server: restarted; it runs {after.label}.")
     if changed:
-        print("Restart open Claude Code, Cursor and Pi sessions to pick up the refreshed skills.")
+        print("Restart open Claude Code, Cursor, Pi and Codex sessions to pick up the refreshed skills.")
     return problems

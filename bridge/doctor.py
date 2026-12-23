@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -107,6 +108,25 @@ def pi_installed(cfg: config.Config) -> bool:
     return _which(cfg.pi_bin) is not None or pi_dir().is_dir()
 
 
+def codex_dir() -> Path:
+    """The user's Codex folder ($CODEX_HOME, else ~/.codex). Setup writes only its own skills
+    there; the MCP entry goes in through `codex mcp add`."""
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+
+
+def codex_config_file() -> Path:
+    return codex_dir() / "config.toml"
+
+
+def codex_skills_dir() -> Path:
+    return codex_dir() / "skills"
+
+
+def codex_installed(cfg: config.Config) -> bool:
+    """Codex is optional: Bridge configures it only when its CLI is on PATH."""
+    return _which(cfg.codex_bin) is not None
+
+
 def skills_source() -> Path:
     """The skill bundle shipped inside the package."""
     return Path(__file__).parent / "skills"
@@ -138,7 +158,7 @@ def _harness_config_files() -> list[Path]:
     """Files a worker can read that may hold an MCP entry: the live configs, setup's own
     `.bak-*` copies of them, and Claude Code's backups of ~/.claude.json."""
     home = Path.home()
-    files = [claude_config_file(), cursor_mcp_file(), pi_mcp_file()]
+    files = [claude_config_file(), cursor_mcp_file(), pi_mcp_file(), codex_config_file()]
     for f in (cursor_mcp_file(), pi_mcp_file()):
         files += sorted(f.parent.glob(f"{f.name}.bak-*"))
     files += sorted(home.glob(".claude.json.backup*"))
@@ -299,6 +319,25 @@ def _harness_pi(cfg: config.Config) -> Check:
     return Check(name, True, f"{label}; {provider} ready")
 
 
+def _harness_codex(cfg: config.Config) -> Check:
+    """Optional harness: missing is only a warning. `codex login status` exits 0 when logged in
+    (ChatGPT sign-in or an API key) and changes nothing."""
+    name = "Codex CLI"
+    exe = _which(cfg.codex_bin)
+    if not exe:
+        return Check(
+            name,
+            False,
+            f"`{cfg.codex_bin}` not found on PATH (optional)",
+            fix="install Codex: npm install -g @openai/codex (or brew install codex)",
+            warning=True,
+        )
+    version = _first_line(_out(_run([exe, "--version"])))
+    if _run([exe, "login", "status"]).returncode != 0:
+        return Check(name, False, f"{version or 'installed'}; not logged in", fix="codex login")
+    return Check(name, True, f"{version or 'installed'}; logged in")
+
+
 def _pi_version_check(cfg: config.Config) -> Check | None:
     """A warning when the installed Pi is outside the range Bridge is tested with; else None."""
     exe = _which(cfg.pi_bin)
@@ -409,6 +448,29 @@ def _pi_mcp_check(cfg: config.Config, installed: bool) -> Check:
     return Check(name, True, f"`bridge` in {f} runs `bridge mcp`")
 
 
+def _codex_mcp_check(cfg: config.Config, installed: bool) -> Check:
+    name = "Codex MCP entry"
+    if not installed:
+        return Check(name, False, "skipped: Codex CLI not installed", warning=True)
+    f = codex_config_file()
+    try:
+        with f.open("rb") as fh:
+            data = tomllib.load(fh)
+    except FileNotFoundError:
+        return Check(name, False, f"{f} missing", fix="bridge setup")
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        return Check(name, False, f"{f} unreadable: {e}", fix=f"fix {f}, then `bridge setup`")
+    servers = data.get("mcp_servers")
+    entry = servers.get("bridge") if isinstance(servers, dict) else None
+    if not isinstance(entry, dict):
+        return Check(name, False, f"no `bridge` server in {f}", fix="bridge setup")
+    if (problem := _relay_entry_problem(entry)) is not None:
+        return Check(name, False, problem, fix="bridge setup")
+    if entry.get("enabled") is False:
+        return Check(name, False, f"`bridge` is disabled in {f}", fix="set `enabled = true`, or run `bridge setup`")
+    return Check(name, True, f"`bridge` in {f} runs `bridge mcp`")
+
+
 def _token_check() -> Check:
     token = read_token()
     if token is None:
@@ -470,10 +532,11 @@ def run_checks() -> list[Check]:
     claude = _harness_claude(cfg)
     cursor = _harness_cursor(cfg)
     pi = _harness_pi(cfg)
-    harnesses = (claude, cursor, pi)
+    codex = _harness_codex(cfg)
+    harnesses = (claude, cursor, pi, codex)
     usable = [c.name for c in harnesses if c.ok]
     # One working harness is enough: a broken one is only a warning while another works.
-    # Pi is optional, so a missing Pi is a warning either way.
+    # Pi and Codex are optional, so a missing one is a warning either way.
     for c in harnesses:
         c.warning = c.warning or (not c.ok and bool(usable))
     checks += harnesses
@@ -484,7 +547,7 @@ def run_checks() -> list[Check]:
             "At least one harness usable",
             bool(usable),
             ", ".join(usable) or "none",
-            fix="" if usable else "install and log in to Claude Code, Cursor Agent or Pi",
+            fix="" if usable else "install and log in to Claude Code, Cursor Agent, Pi or Codex",
         )
     )
 
@@ -505,9 +568,13 @@ def run_checks() -> list[Check]:
     checks.append(_cursor_mcp_check(cfg, _which(cfg.cursor_bin) is not None))
     pi_here = pi_installed(cfg)
     checks.append(_pi_mcp_check(cfg, pi_here))
+    codex_here = codex_installed(cfg)
+    checks.append(_codex_mcp_check(cfg, codex_here))
     checks.append(_skills_check())
     if pi_here:
         checks.append(_skills_check("Pi skills", pi_skills_dir()))
+    if codex_here:
+        checks.append(_skills_check("Codex skills", codex_skills_dir()))
     return checks
 
 

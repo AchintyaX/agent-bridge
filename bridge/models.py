@@ -13,6 +13,7 @@ class Harness(StrEnum):
     CLAUDE = "claude-code"
     CURSOR = "cursor"
     PI = "pi"
+    CODEX = "codex"
 
 
 class TaskState(StrEnum):

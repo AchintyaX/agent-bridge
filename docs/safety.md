@@ -22,11 +22,12 @@ The profile lets the worker **read anything except Bridge's token and task datab
     - **Claude Code**: `~/.claude`, `~/.claude.json` (and its temporary siblings), and Claude Code's own temp folders under `/private/tmp`;
     - **Cursor**: `~/.cursor`, the task's Bridge-owned `CURSOR_CONFIG_DIR`, and the Cursor CLI's own `/private/tmp/cursor-agent-persist-<uid>` folder, which it creates whenever it resumes a session;
     - **Pi**: the task's own Pi config and session folders (under `~/.bridge/run/<task-id>/`), and in `~/.pi/agent` **only** `auth.json` and `mcp-auth.json` (and their lock folders), so logins can refresh. Nothing else under `~/.pi`.
+    - **Codex**: the task's own `CODEX_HOME` (under `~/.bridge/run/<task-id>/codex-home`), where Codex keeps its sessions and logs, and in your Codex folder (`~/.codex`, or `$CODEX_HOME`) **only** `auth.json`, so a login can refresh. Nothing else under `~/.codex`.
 
 !!! warning "Your agent settings are writable (Claude Code and Cursor)"
     Because `~/.claude` is writable for Claude Code workers (and `~/.cursor` for Cursor workers), a worker **could change your own settings, hooks, skills or MCP configuration, and the change would persist** after the task ends and apply to your interactive sessions. The CLIs need these folders to run, so they can't be locked yet. If you're unsure about a task, look over recent changes in those folders afterwards.
 
-    Pi workers are tighter: each runs from a Bridge-built copy of your Pi config (`--agent-dir`), with only your login files shared, so a Pi worker can't change your Pi settings, extensions, skills or MCP servers.
+    Pi workers are tighter: each runs from a Bridge-built copy of your Pi config (`--agent-dir`), with only your login files shared, so a Pi worker can't change your Pi settings, extensions, skills or MCP servers. Codex workers are the same: each runs with its own `CODEX_HOME`, so a Codex worker can't change your `config.toml`, rules or MCP servers.
 
 What a worker **can't** write: its own sandbox profile, its Claude Code settings file, and for Pi its guard policy and per-task Pi `settings.json` and `mcp.json`. Bridge keeps those outside every writable path and regenerates them before every launch, including resumes, so a worker can't loosen the rules for its next run. The worktree's own `.claude/` and `.cursor/` folders are write-locked too (except the few state folders the CLIs write at runtime, such as hook state and plans), so a worker can't loosen its own project-level agent settings. Workers also run with `gc.auto=0`, so git never repacks the shared object store.
 
@@ -45,6 +46,7 @@ Workers don't stop to ask for approval, and Bridge doesn't curate per-task tool 
 - **Claude Code** runs with `--permission-mode auto --permission-prompts none`: a classifier reviews each action and blocks risky ones. Bridge never uses `bypassPermissions`. If the session doesn't actually start in auto mode (for example an admin setting turned it off), Bridge stops it and the task ends as `needs_user` / `permission_mode_unavailable`.
 - **Cursor** runs with `--auto-review`, plus a Bridge-owned, per-task `CURSOR_CONFIG_DIR`: a copy of your CLI config with `approvalMode: "allowlist"`, linked to the rest of `~/.cursor` so your MCP servers, logins and hooks keep working. Without its own config folder, your personal approval mode could silently override `--auto-review`.
 - **Pi** has no approval system or classifier: it runs every tool call. Bridge starts it with `--no-approve`, so the repo's `.pi/` folder (extensions, settings, MCP servers) is never loaded, and with only two extensions: Pi's built-in MCP support and Bridge's guard (below). Your own Pi extensions and packages aren't loaded either. Your MCP servers, model and skills are kept; repo skills in `.agents/skills` and `.pi/skills` are passed in explicitly, since skills are instructions, not code.
+- **Codex** runs `codex exec` with approvals off (`approval_policy = "never"`) and **Codex's own sandbox off** (`--sandbox danger-full-access`). That's because the worker already runs inside Bridge's `sandbox-exec` profile, and macOS can't nest a second Seatbelt sandbox inside it: Codex's `workspace-write` mode would make every command fail. Bridge's profile is the write boundary, as for the other harnesses. `CODEX_HOME` points at a Bridge-built, per-task folder: a copy of your `config.toml` with those two settings forced, `profile` and `notify` dropped (a profile could switch approvals back on), and links to your login, skills, prompts and global `AGENTS.md`.
 
 ## Default prod protection
 
@@ -59,6 +61,10 @@ Every launch carries a default deny list, in two layers for Claude Code:
 
     A blocked call returns a `Bridge: …` reason to the model, which carries on without it. The guard is loaded last, so it sees each call after any other extension could have changed it. It **fails closed**: if the policy file is missing, unreadable or malformed, every tool call is blocked. It also proves it loaded: before the model starts, Bridge checks the guard's marker and the policy's hash, and stops the task as `needs_user` / `permission_mode_unavailable` if either is missing or wrong.
 
+- **Codex**: two layers in the per-task `CODEX_HOME`, rewritten before every launch and read-only to the worker:
+    - an exec-policy file, `rules/bridge.rules`, with `prefix_rule(..., decision = "forbidden")` rules for `git push`, merging or approving PRs / MRs with `gh` / `glab`, and mutating `kubectl` / `helm` verbs. Your own `~/.codex/rules/*.rules` still apply;
+    - **MCP servers off by default.** Codex can't deny MCP tools by pattern (only by exact name, per server), so while prod protection is on, every MCP server from your `config.toml` is set to `enabled = false` in a Codex worker, except those you name in `codex_allowed_mcp_servers` and Bridge's own. An allowed server's tools aren't filtered: allow only servers that can't touch production, or list their mutating tools under that server's `disabled_tools` in your own `config.toml` (the worker's copy keeps it).
+
 If the protection can't be applied, the worker isn't started and the task fails.
 
 !!! note "Limits of name-based rules"
@@ -66,6 +72,7 @@ If the protection can't be applied, the worker isn't started and the task fails.
     - Cursor's rules can't look at tool arguments, so they block every mutating Kubernetes / Helm MCP tool, not just production ones.
     - `git push` is not stopped by the sandbox (the network is open). Only these rules stand in its way.
     - **Pi has no classifier behind its rules.** The guard matches command text, and `bash` runs arbitrary code: a command built at run time (in a script file, from variables, encoded) isn't recognized. For Pi workers the `sandbox-exec` boundary is the real limit; the guard catches the direct forms. Pi workers also inherit `shellCommandPrefix` and `shellPath` from your Pi settings, and the server's environment (such as `BASH_ENV`); an alias or function defined there could hide a command from the guard. Bridge sets none of these.
+    - **Codex's rules are prefixes.** A rule matches a command whose words start with its pattern, so `git -C dir push` or `gh pr review 12 --approve` don't match it. Like Pi, Codex has no classifier behind them: the `sandbox-exec` boundary is the real limit. Check that your Codex version applies `forbidden` rules (`codex execpolicy check`) before relying on them.
 
 The patterns are generic. Check them against the tool names of the MCP servers you actually use, and extend them in `~/.bridge/config.toml` (`claude_hard_deny`, `cursor_deny`; the Pi guard enforces `cursor_deny` too).
 

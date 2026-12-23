@@ -1,6 +1,6 @@
 ---
 name: bridge-delegate
-description: Delegate a coding task to another agent harness (Claude Code, Cursor or Pi) through the Bridge MCP server, which runs it headless in a sandboxed git worktree, verifies it and merges it. Use when the user says "delegate this to Cursor" / "to Claude" / "to Pi", "hand this off", "have the other agent do it", or "run this in parallel" while you keep working.
+description: Delegate a coding task to another agent harness (Claude Code, Cursor, Pi or Codex) through the Bridge MCP server, which runs it headless in a sandboxed git worktree, verifies it and merges it. Use when the user says "delegate this to Cursor" / "to Claude" / "to Pi" / "to Codex", "hand this off", "have the other agent do it", or "run this in parallel" while you keep working.
 ---
 
 # Delegate a task through Bridge
@@ -17,7 +17,7 @@ The worker sees only the spec and the repo, never this conversation. Write the s
 
 | Field | How to fill it |
 |---|---|
-| `harness` | `claude-code`, `cursor` or `pi`. Use the one the user named. Otherwise pick by who you are: Claude Code → `cursor`; Cursor → `claude-code`; Pi → `claude-code`. Use `pi` only when the user names it |
+| `harness` | `claude-code`, `cursor`, `pi` or `codex`. Use the one the user named. Otherwise pick by who you are: Claude Code → `cursor`; Cursor → `claude-code`; Pi → `claude-code`; Codex → `claude-code`. Use `pi` or `codex` only when the user names it |
 | `description` | What to build or change, where in the code, and any constraints or context from this conversation the worker needs |
 | `success_criteria` | A list of **checkable** outcomes ("`GET /health` returns 200 with `{\"ok\": true}`"), never feelings ("code is clean") |
 | `verification` | A list of shell commands, run from the repo root. The task passes only if **every** command exits 0. To check a file, use a command (`test -f docs/api.md`, `grep -q "def parse" app/parse.py`) |
@@ -41,6 +41,7 @@ Gotcha: the worker starts from the user's uncommitted files, but only the worker
    - **Claude Code**: run it with the Bash tool's `run_in_background: true`. You're notified when it exits. Don't check on it meanwhile; carry on with other work or end your turn.
    - **Cursor**: run it as a background shell command. The CLI starts a new turn when it finishes.
    - **Pi**: there are no background commands; run it in the foreground (it blocks until the task ends).
+   - **Codex**: run it in the foreground too (it blocks until the task ends).
 
    It prints one line and exits with a code: `0` succeeded, `1` failed, `3` needs the user, `4` cancelled, `6` stopped waiting (2 hours by default; run it again), `7` can't reach Bridge, `8` unknown task. For progress updates while you wait, add `--until milestone`: it also exits with `5` on each new `CHANGELOG.md` / `DECISIONS.md` entry, and its line ends with the command that keeps waiting.
 

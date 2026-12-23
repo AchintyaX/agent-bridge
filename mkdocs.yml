@@ -1,5 +1,5 @@
 site_name: agent-bridge
-site_description: "Let Claude Code, Cursor and Pi delegate tasks to each other: sandboxed, verified, merged."
+site_description: "Let Claude Code, Cursor, Pi and Codex delegate tasks to each other: sandboxed, verified, merged."
 site_url: https://achintyax.github.io/agent-bridge/
 repo_url: https://github.com/AchintyaX/agent-bridge
 repo_name: AchintyaX/agent-bridge

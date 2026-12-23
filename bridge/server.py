@@ -57,13 +57,13 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 UNAUTHORIZED_BODY = {
     "error": "invalid Bridge token — re-run `bridge setup`",
     "detail": "Bridge expects `Authorization: Bearer <token>` with the token in ~/.bridge/token. "
-    "`bridge setup` points the Claude Code, Cursor and Pi MCP entries at `bridge mcp`, which sends it. "
+    "`bridge setup` points the Claude Code, Cursor, Pi and Codex MCP entries at `bridge mcp`, which sends it. "
     "Bridge does not use OAuth.",
 }
 
 INSTRUCTIONS = (
-    "Bridge delegates a coding task to another coding agent (Claude Code, Cursor or Pi) running "
-    "headless in its own git worktree, then verifies the result itself and fast-forward merges "
+    "Bridge delegates a coding task to another coding agent (Claude Code, Cursor, Pi or Codex) "
+    "running headless in its own git worktree, then verifies the result itself and fast-forward merges "
     "it into the target branch. Flow: submit_task, then wait without polling: run the shell "
     "command `bridge wait <task_id>` in the background (you're woken when it exits, with one line "
     "and an exit code: 0 succeeded, 1 failed, 3 needs the user, 4 cancelled). If you can't run "
@@ -312,7 +312,7 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
     @tool(
         structured_output=False,
         description=(
-            "Delegate a coding task to another coding agent (Claude Code, Cursor or Pi) running "
+            "Delegate a coding task to another coding agent (Claude Code, Cursor, Pi or Codex) running "
             "headless. Bridge creates a git worktree of repo_path on branch bridge/<task_id>, "
             "starts from where the user left off (current branch plus uncommitted files) unless "
             "base_branch is given, lets the worker commit there, runs your verification commands "
@@ -325,7 +325,7 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
     )
     async def submit_task(
         harness: Annotated[
-            Literal["claude-code", "cursor", "pi"], Field(description="Which coding agent does the work.")
+            Literal["claude-code", "cursor", "pi", "codex"], Field(description="Which coding agent does the work.")
         ],
         description: Annotated[str, Field(description="What to do, with all needed context.")],
         success_criteria: Annotated[

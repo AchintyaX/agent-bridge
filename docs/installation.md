@@ -3,7 +3,7 @@
 !!! note "Requirements"
     - **macOS** (the sandbox uses `sandbox-exec`) with `git`.
     - [`uv`](https://docs.astral.sh/uv/) to install the tool.
-    - At least one agent CLI, installed and logged in: [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`), the [Cursor CLI](https://docs.cursor.com/en/cli/overview) (`agent`) or [Pi](https://pi.dev) (`pi`, 1.11 or newer, with Node.js 22.19 or newer). You need at least two to delegate from one to another.
+    - At least one agent CLI, installed and logged in: [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`), the [Cursor CLI](https://docs.cursor.com/en/cli/overview) (`agent`) [Pi](https://pi.dev) (`pi`, 1.11 or newer, with Node.js 22.19 or newer) or the [Codex CLI](https://github.com/openai/codex) (`codex`). You need at least two to delegate from one to another.
 
 Bridge never installs the CLIs or logs in for you. It checks those things and tells you the exact fix.
 
@@ -25,8 +25,9 @@ That's all. `bridge setup` needs no input and is safe to re-run. A re-run restar
 | 3. Claude Code | Adds a user-scope MCP server named `bridge` that runs `bridge mcp` (`claude mcp add-json --scope user bridge …`), below |
 | 4. Cursor | Merges the same kind of `bridge` entry into `~/.cursor/mcp.json`. It backs the file up first and leaves your other entries alone |
 | 5. Pi | Only if Pi is installed (`pi` on your `PATH` or a `~/.pi/agent` folder): merges a `bridge` entry into `~/.pi/agent/mcp.json` the same way |
+| 5b. Codex | Only if `codex` is on your `PATH`: adds a `bridge` MCP server that runs `bridge mcp` with `codex mcp add bridge -- <bridge> mcp`, so Codex writes its own `~/.codex/config.toml` |
 | 6. Token | Replaces the token if an older setup had written it into one of those files (or when you pass `--rotate-token`) |
-| 7. Skills | Copies the [skill bundle](skills.md) to `~/.claude/skills/`, which Claude Code and Cursor read, and to `~/.pi/agent/skills/` when Pi is installed |
+| 7. Skills | Copies the [skill bundle](skills.md) to `~/.claude/skills/`, which Claude Code and Cursor read, to `~/.pi/agent/skills/` when Pi is installed, and to `~/.codex/skills/` when Codex is installed |
 | 8. Check | Runs `bridge doctor` |
 
 ### How the MCP entries keep the token safe
@@ -72,7 +73,7 @@ That matters because a worker is itself a Claude Code, Cursor or Pi session: it 
 
 ## Environment variables
 
-The server runs under launchd, which **doesn't inherit your shell's environment** (`~/.zshrc` and friends aren't read). Workers inherit the server's environment, so anything they need from your shell isn't there by default. That includes every `${env:NAME}` you use in `cursor_worktree_mcp_servers`. Set such variables either in the agent's `EnvironmentVariables` in `~/Library/LaunchAgents/io.github.achintyax.agent-bridge.plist` (then run `launchctl kickstart -k gui/$(id -u)/io.github.achintyax.agent-bridge`; a later `bridge setup` rewrites the plist, so re-add them after it) or login-wide with `launchctl setenv NAME value` (lasts until you restart the Mac; restart the server afterwards the same way). `bridge setup` already sets `PATH` (including the folders of `claude`, `agent`, `pi`, `node` and `git`) and `BRIDGE_HOME`.
+The server runs under launchd, which **doesn't inherit your shell's environment** (`~/.zshrc` and friends aren't read). Workers inherit the server's environment, so anything they need from your shell isn't there by default. That includes every `${env:NAME}` you use in `cursor_worktree_mcp_servers`. Set such variables either in the agent's `EnvironmentVariables` in `~/Library/LaunchAgents/io.github.achintyax.agent-bridge.plist` (then run `launchctl kickstart -k gui/$(id -u)/io.github.achintyax.agent-bridge`; a later `bridge setup` rewrites the plist, so re-add them after it) or login-wide with `launchctl setenv NAME value` (lasts until you restart the Mac; restart the server afterwards the same way). `bridge setup` already sets `PATH` (including the folders of `claude`, `agent`, `pi`, `codex`, `node` and `git`) and `BRIDGE_HOME`.
 
 ## Check your setup: `bridge doctor`
 
@@ -85,12 +86,13 @@ The server runs under launchd, which **doesn't inherit your shell's environment*
 | `agent` installed and logged in | `agent login` |
 | `pi` (optional): Node.js 22.19 or newer, and logged in to your default provider (`pi auth check`, which doesn't refresh or change your login). Missing Pi is only a warning | `pi auth login <provider>` |
 | Pi is a tested version (1.11 or newer 1.x) | Warning only |
+| `codex` (optional): installed and logged in (`codex login status`). Missing Codex is only a warning | `codex login` |
 | At least one harness works (one is enough to start) | — |
 | `ANTHROPIC_API_KEY` set in your shell | Warning only: Bridge removes it from workers' environments so they use your plan, not API billing |
 | Server answers on `127.0.0.1:7878` and accepts the token (one started before a token change doesn't) | restart the server |
 | Token: no harness config, or backup of one, holds the Bridge token | `bridge setup`, which rotates it |
-| The `bridge` MCP entry is present in Claude Code, Cursor and (if installed) Pi; Pi's uses `"exposure": "direct"` and no task header | `bridge setup` |
-| The skill bundle is installed and matches the Bridge version (for Pi too, when installed) | `bridge setup` |
+| The `bridge` MCP entry is present in Claude Code, Cursor and (if installed) Pi and Codex; Pi's uses `"exposure": "direct"` and no task header | `bridge setup` |
+| The skill bundle is installed and matches the Bridge version (for Pi and Codex too, when installed) | `bridge setup` |
 
 ## Use it
 
@@ -106,7 +108,7 @@ The `bridge-delegate` skill tells your agent how to write the task, submit it an
 bridge update
 ```
 
-It upgrades the uv tool install, re-runs `bridge setup` with the new version (refreshing the skills and MCP entries, then running `bridge doctor`), and restarts the server onto it, but only when no task is unfinished, because a restart fails running tasks. If tasks are running it says so: run `bridge update` again once they're done, or `bridge update --force`. Then restart open Claude Code, Cursor and Pi sessions so they load the new skills. See [`bridge update`](commands.md#bridge-update).
+It upgrades the uv tool install, re-runs `bridge setup` with the new version (refreshing the skills and MCP entries, then running `bridge doctor`), and restarts the server onto it, but only when no task is unfinished, because a restart fails running tasks. If tasks are running it says so: run `bridge update` again once they're done, or `bridge update --force`. Then restart open Claude Code, Cursor, Pi and Codex sessions so they load the new skills. See [`bridge update`](commands.md#bridge-update).
 
 If `bridge update` answers `invalid choice: 'update'`, your install predates it. Upgrade that once by hand, with no task running:
 
@@ -123,4 +125,4 @@ bridge uninstall            # add --purge to also delete all of ~/.bridge
 uv tool uninstall agent-bridge
 ```
 
-`bridge uninstall` removes the launchd agent, the `bridge` MCP entries (Claude Code, Cursor, Pi) and Bridge's skills, and keeps `~/.bridge`. `--purge` deletes the **whole** `~/.bridge` folder: task history, config, token, logs, and any worktrees still kept in `~/.bridge/worktrees/` (remove or merge their branches first if you want that work; see [leftovers](concepts.md#leftovers-from-unfinished-tasks)).
+`bridge uninstall` removes the launchd agent, the `bridge` MCP entries (Claude Code, Cursor, Pi, Codex) and Bridge's skills, and keeps `~/.bridge`. `--purge` deletes the **whole** `~/.bridge` folder: task history, config, token, logs, and any worktrees still kept in `~/.bridge/worktrees/` (remove or merge their branches first if you want that work; see [leftovers](concepts.md#leftovers-from-unfinished-tasks)).

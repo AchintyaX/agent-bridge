@@ -80,6 +80,7 @@ class _RunContext:
     pi_sessions: Path | None = None  # Pi: --session-dir
     pi_policy: Path | None = None  # Pi: guard policy file (None while prod protection is off)
     pi_skill_dirs: tuple[Path, ...] = ()
+    codex_home: Path | None = None  # Codex: the Bridge-owned CODEX_HOME
     run_adapter: Adapter | None = None  # the adapter copy for the current worker process (for_run)
     forbidden_paths: list[str] = field(default_factory=list)  # files Bridge wrote into the worktree
     mcp_auth_linked: bool = False  # W4 link created for this worktree
@@ -479,6 +480,7 @@ class TaskService:
                 Harness.CLAUDE: self._config.claude_bin,
                 Harness.CURSOR: self._config.cursor_bin,
                 Harness.PI: self._config.pi_bin,
+                Harness.CODEX: self._config.codex_bin,
             }[harness]
             self._adapters[harness] = get_adapter(harness, binary=binary)
         return self._adapters[harness]
@@ -573,6 +575,7 @@ class TaskService:
             linked = False
             pi_dir = pi_sessions = pi_policy = None
             pi_skill_dirs: tuple[Path, ...] = ()
+            codex_home: Path | None = None
             if spec.harness is Harness.CLAUDE:
                 settings_path = runtime / "claude-settings.json"
             elif spec.harness is Harness.PI:
@@ -581,6 +584,8 @@ class TaskService:
                 pi_sessions.mkdir(exist_ok=True)
                 pi_policy = runtime / "pi-policy.json" if cfg.prod_protection else None
                 pi_skill_dirs = tuple(info.path / d for d in _PI_REPO_SKILL_DIRS if (info.path / d).is_dir())
+            elif spec.harness is Harness.CODEX:
+                codex_home = runtime / "codex-home"
             else:
                 cursor_dir = runtime / "cursor-config"
                 linked = harness_config.link_cursor_mcp_auth(source_repo=repo, worktree=info.path) is not None
@@ -598,6 +603,7 @@ class TaskService:
                 harness=spec.harness,
                 worker_token=task.worker_token,
                 cursor_config_dir=cursor_dir,
+                codex_home=codex_home,
                 excludes_file=excludes_file,
             )
             instructions = await asyncio.to_thread(gitflow.uncommitted_instruction_text, repo)
@@ -606,6 +612,7 @@ class TaskService:
                 Harness.CLAUDE: cfg.claude_model,
                 Harness.CURSOR: cfg.cursor_model,
                 Harness.PI: cfg.pi_model,
+                Harness.CODEX: cfg.codex_model,
             }[spec.harness]
             adapter = self._adapter(spec.harness)
         except Exception as e:  # noqa: BLE001 - any setup failure means: don't start the worker
@@ -638,6 +645,7 @@ class TaskService:
             pi_sessions=pi_sessions,
             pi_policy=pi_policy,
             pi_skill_dirs=pi_skill_dirs,
+            codex_home=codex_home,
         )
 
     def _setup_failed(self, task: Task, e: Exception) -> None:
@@ -677,6 +685,13 @@ class TaskService:
                 )
             bridge_mcp = harness_config.pi_bridge_mcp_entry(install.bridge_executable())
             harness_config.build_pi_agent_dir(ctx.pi_dir, bridge_mcp=bridge_mcp)
+        if ctx.codex_home is not None:
+            harness_config.build_codex_home(
+                ctx.codex_home,
+                bridge_mcp=harness_config.codex_bridge_mcp_entry(install.bridge_executable(), paths.bridge_home()),
+                protection=cfg.prod_protection,
+                allowed_mcp_servers=cfg.codex_allowed_mcp_servers,
+            )
         if ctx.excludes_file.is_symlink():
             ctx.excludes_file.unlink()
         ctx.excludes_file.write_text(ctx.excludes_text, encoding="utf-8")
@@ -691,6 +706,10 @@ class TaskService:
         runtime_write: list[Path] = []
         if ctx.cursor_dir is not None:
             runtime_write.append(ctx.cursor_dir)
+        if ctx.codex_home is not None:
+            # Codex writes sessions, logs and history in CODEX_HOME; its config and rules stay Bridge's.
+            runtime_write.append(ctx.codex_home)
+            protected += [ctx.codex_home / name for name in harness_config.CODEX_PROTECTED]
         if ctx.pi_dir is not None and ctx.pi_sessions is not None:
             runtime_write += [ctx.pi_dir, ctx.pi_sessions]
             protected += [ctx.pi_dir / name for name in harness_config.PI_PROTECTED]

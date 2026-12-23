@@ -1,6 +1,6 @@
 ---
 name: bridge-review
-description: Review what a Bridge worker (a delegated Claude Code / Cursor / Pi task) did - its decisions, its changelog, the commits merged into the target branch, or why verification failed. Use when a delegated task finishes, or the user asks "what did the worker do", "show me the changes", or "why did the task fail".
+description: Review what a Bridge worker (a delegated Claude Code / Cursor / Pi / Codex task) did - its decisions, its changelog, the commits merged into the target branch, or why verification failed. Use when a delegated task finishes, or the user asks "what did the worker do", "show me the changes", or "why did the task fail".
 ---
 
 # Review a finished Bridge task
