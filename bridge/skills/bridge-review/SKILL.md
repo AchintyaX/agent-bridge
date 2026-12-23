@@ -12,6 +12,8 @@ description: Review what a Bridge worker (a delegated Claude Code / Cursor / Pi 
 1. `get_task(task_id)` (its default `report` view): note `state`, `repo_path`, `target_branch`, `merged_commit`, `worktree_path`, `branch`, `verification_report`, `error`, `warnings`. Add `view="full"` only if you need the original task spec (`success_criteria`, `verification`).
 2. `read_task_docs(task_id, file="DECISIONS")` and `read_task_docs(task_id, file="CHANGELOG")`. Each entry starts with `## <timestamp> — <title>`. The last `CHANGELOG.md` entry is the worker's own verification verdict; Bridge's `verification_report` is the one that counts.
 
+If `warnings` has a line starting `finished by hand:`, or the last `CHANGELOG.md` entry is `Finished by state-update`, a person ended the task with `bridge state-update`, not the worker. Say so. The worker's own last entry and verdict may be missing. Bridge's `verification_report` still decides a success. A `failed` task with `error.kind` `marked_failed` was ended by the user, and `error.message` gives their reason.
+
 ## 2. Report by state
 
 **`succeeded`**: Bridge rebased the worker's commits onto `target_branch` and fast-forward merged them locally. The worktree and `bridge/<task-id>` branch are already deleted, so read from the target branch in `repo_path`:

@@ -113,6 +113,24 @@ Same as the MCP `cancel_task` tool: stops the worker and marks the task `cancell
 {"task": { ... }}
 ```
 
+### `POST /api/tasks/{id}/state-update`
+
+What [`bridge state-update`](commands.md#bridge-state-update) calls: finish an unfinished task by hand. Body:
+
+```json
+{"to": "done", "commit": false}
+{"to": "failed", "reason": "the API it needs is down"}
+{"to": "cancelled"}
+```
+
+`to` defaults to `done`: stop the worker, commit its leftovers if `commit` is `true`, rebase onto the target if needed, then verify and merge as for any task. The reply comes once the worker is stopped, with the task still `running` or `verifying`; follow it with `GET /api/tasks/{id}` or the event stream. `failed` (needs `reason`) and `cancelled` end it at once.
+
+```json
+{"task": { ... }}
+```
+
+`400` for a malformed body; `409` with `{"error": "refused", "detail": "..."}` when it can't be done that way (the task has ended, hasn't started, is already verifying, or has uncommitted changes without `commit`); nothing is changed then. Dashboards don't offer it yet.
+
 ### `GET /api/events`
 
 A [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html) stream (`text/event-stream`). Each event is an `event:` line, one `data:` line of JSON, and a blank line:

@@ -130,7 +130,14 @@ class HttpBridgeApi:
         if resp.status_code == 404:
             raise NotFound("not found", 404)
         if resp.status_code >= 400:
-            raise ApiError(f"server returned HTTP {resp.status_code}", resp.status_code)
+            detail = ""
+            try:
+                err = resp.json()
+                detail = str(err.get("detail") or err.get("error") or "") if isinstance(err, dict) else ""
+            except ValueError:
+                pass
+            raise ApiError(f"server returned HTTP {resp.status_code}" + (f": {detail}" if detail else ""),
+                           resp.status_code)  # fmt: skip
         try:
             body = resp.json()
         except ValueError:
@@ -152,6 +159,14 @@ class HttpBridgeApi:
 
     async def cancel(self, task_id: str) -> dict[str, Any]:
         return await self._request("POST", f"/api/tasks/{_path_id(task_id)}/cancel")
+
+    async def state_update(
+        self, task_id: str, *, to: str = "done", reason: str | None = None, commit: bool = False
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"to": to, "commit": commit}
+        if reason is not None:
+            body["reason"] = reason
+        return await self._request("POST", f"/api/tasks/{_path_id(task_id)}/state-update", json=body)
 
     async def ui_session(self) -> dict[str, Any]:
         return await self._request("POST", "/api/ui-session")

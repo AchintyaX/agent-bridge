@@ -50,6 +50,25 @@ def _build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=7200.0, help="give up after this many seconds (default 7200; 0 = never)"
     )
     wp.add_argument("--json", action="store_true", help="print a JSON object instead of a line")
+    su = sub.add_parser(
+        "state-update",
+        help="finish a task whose worker is stuck: verify and merge its work, or end it",
+        description=(
+            "Stop a task's stuck worker and finish the task by hand. Default: verify the worker's committed "
+            "work (rebasing it onto the target first if needed) and merge it only if every verification "
+            "command passes. Prints one line; exit codes as for `bridge wait`, plus 2 when refused."
+        ),
+    )
+    su.add_argument("task_id")
+    su.add_argument(
+        "--to",
+        choices=("done", "failed", "cancelled"),
+        default="done",
+        help="done (default): verify and merge; failed: end it as failed (needs --reason); cancelled",
+    )
+    su.add_argument("--reason", help="why it failed (with --to failed); recorded as the task's error")
+    su.add_argument("--commit", action="store_true", help="commit work the worker left uncommitted, then verify")
+    su.add_argument("--json", action="store_true", help="print a JSON object instead of a line")
     st = sub.add_parser(
         "status",
         help="what's running, what just finished, and which task looks stuck",
@@ -178,6 +197,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             return waiting.main(
                 args.task_id, until=args.until, after=args.after, timeout_s=args.timeout, as_json=args.json
+            )
+        case "state-update":
+            from bridge import state_update
+
+            return state_update.main(
+                args.task_id, to=args.to, reason=args.reason, commit=args.commit, as_json=args.json
             )
         case "status":
             from bridge import status

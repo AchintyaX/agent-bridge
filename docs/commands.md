@@ -8,6 +8,7 @@ Everything Bridge does goes through one command, `bridge`. Most of it runs on it
 | [`bridge doctor`](#bridge-doctor) | Something doesn't work: it checks every piece and says how to fix what's wrong |
 | [`bridge wait <task-id>`](#bridge-wait) | Right after delegating: the agent runs it in the background and is woken when the task needs it |
 | [`bridge status`](#bridge-status) | What's running, what just finished, and is anything stuck? |
+| [`bridge state-update <task-id>`](#bridge-state-update) | A worker is stuck but its work looks done: verify and merge it, or end the task |
 | [`bridge tui`](#dashboards) / [`bridge open`](#dashboards) | Watch tasks live in the terminal or the browser |
 | [`bridge uninstall`](#bridge-uninstall) | Remove Bridge's server, MCP entries and skills |
 
@@ -72,7 +73,7 @@ Shows every running task and every task that finished in the last 10 minutes:
 Running (1)
   ID          HARNESS  STATE    AGE  ACTIVE   LATEST
   t-1ba5c3e0  cursor   running  25m  16m ago  CHANGELOG — Tests written
-  ! t-1ba5c3e0: no worker output or progress entry for 16m; it may be stuck. Look at it with `bridge open t-1ba5c3e0` (you can cancel it there).
+  ! t-1ba5c3e0: no worker output or progress entry for 16m; it may be stuck. Look at it with `bridge open t-1ba5c3e0`. If its work is done: `bridge state-update t-1ba5c3e0` (verifies, then merges only if every check passes).
 
 Finished in the last 10m (2)
   ID          HARNESS  STATE      ENDED   RESULT
@@ -81,7 +82,7 @@ Finished in the last 10m (2)
 ```
 
 - **ACTIVE** is how long ago the worker last did anything: wrote output (a message or a tool call), added a docs entry, or changed state. **LATEST** is its newest `CHANGELOG.md` / `DECISIONS.md` entry.
-- **The stuck hint (`!`)** appears for a running task when nothing has happened for 10 minutes, or when its last `CHANGELOG.md` entry is `BLOCKED` but the task hasn't stopped. A quiet worker isn't always stuck: a long test run or a slow model can be silent that long. So look before you cancel.
+- **The stuck hint (`!`)** appears for a running task when nothing has happened for 10 minutes, or when its last `CHANGELOG.md` entry is `BLOCKED` but the task hasn't stopped. A quiet worker isn't always stuck: a long test run or a slow model can be silent that long. So look before you act; then [`bridge state-update`](#bridge-state-update) finishes or ends it.
 - **RESULT** is the merged commit for a success and the error for a failure. A task that needs you also gets a `→` line with what to do.
 
 | Option | Effect |
@@ -91,6 +92,36 @@ Finished in the last 10m (2)
 | `--json` | `{"now", "since_s", "active": [...], "finished": [...]}` for scripts and agents; each running task has `last_activity`, `last_entry` and, when it looks stuck, `stuck` |
 
 It reads Bridge's task database and files directly, so it works even when the server is down, and it never changes a task.
+
+## bridge state-update
+
+```bash
+bridge state-update <task-id> [--commit]                      # verify the work and merge it
+bridge state-update <task-id> --to failed --reason "<why>"   # end it as failed
+bridge state-update <task-id> --to cancelled                  # end it as cancelled
+```
+
+For a running task whose worker is stuck, though its work may be finished: it committed its changes, then hung on something, or never wrote its last entry. Waiting for its `timeout_s` would only fail it. Look at it first (`bridge open <task-id>`, its `CHANGELOG.md` and commits).
+
+By default Bridge stops the worker and then does what it would have done when the worker exited:
+
+1. **Uncommitted changes.** Bridge verifies and merges only committed work. If the worktree has uncommitted changes, it refuses and changes nothing. With `--commit` it commits them first, as one commit with the repo's own git identity and no AI attribution.
+2. **Rebase.** If the worker didn't rebase onto the target branch, Bridge runs `git rebase --onto <target> refs/bridge/base/<task-id>` itself, which leaves your uncommitted work out as usual. On a conflict it aborts the rebase and the task ends `needs_user` / `merge_conflict`, with the branch kept for you.
+3. **Verify, then merge.** It runs the spec's verification commands in the sandbox and fast-forward merges only if every one passes. Otherwise the task fails with `verification_failed` and nothing is merged.
+
+There is no worker left to retry with, so any failure here ends the task. The command waits for the result and prints the same one line as `bridge wait`, with the same exit codes, plus `2` when it refused (the line starts with "Nothing changed."). The task gets a warning and a `Finished by state-update` entry in its `CHANGELOG.md`, so the dashboards and the caller can tell a person finished it, not the worker.
+
+`--to failed` stops the worker and records your `--reason` as the task's error (kind `marked_failed`). `--to cancelled` is the same as cancelling it from the dashboard.
+
+It only changes unfinished tasks: an ended task is refused, and so is `--to done` for a task that hasn't started or is already being verified or merged (wait for it, or end it with `--to failed` / `--to cancelled`). It goes through the server, so the server must be running. Bridge workers can't run it.
+
+| Option | Effect |
+|---|---|
+| `--to done` | Default: verify and merge the worker's committed work |
+| `--commit` | With `--to done`: commit what the worker left uncommitted first |
+| `--to failed --reason "..."` | End the task as failed, with your reason as its error |
+| `--to cancelled` | End the task as cancelled; the worktree and branch are kept |
+| `--json` | Print the same JSON object as `bridge wait --json` |
 
 ## Dashboards
 

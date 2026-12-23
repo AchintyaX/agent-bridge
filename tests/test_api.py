@@ -408,6 +408,29 @@ async def test_activity_cursor_and_missing_log(env: SimpleNamespace) -> None:
     ]
 
 
+async def test_state_update(env: SimpleNamespace) -> None:
+    add_task(env, "t-x")
+    add_task(env, "t-y")
+    add_task(env, "t-done", TaskState.SUCCEEDED)
+    url = "/api/tasks/{}/state-update"
+    r = await env.http.post(url.format("t-x"), headers=BEARER, json={"to": "failed", "reason": "API down"})
+    assert r.status_code == 200 and r.json()["task"]["state"] == "failed" and "worker_token" not in r.json()["task"]
+    assert env.store.get("t-x").error.message == "API down"
+    assert "— Finished by state-update" in (env.home / "tasks" / "t-x" / "CHANGELOG.md").read_text()
+    # refused, nothing changed: an ended task; done with no worker run in this server; failed with no reason
+    for tid, body in (("t-done", {"to": "cancelled"}), ("t-y", {}), ("t-y", {"to": "failed"})):
+        r = await env.http.post(url.format(tid), headers=BEARER, json=body)
+        assert r.status_code == 409 and r.json()["error"] == "refused" and r.json()["detail"], (tid, body)
+    assert env.store.get("t-y").state == TaskState.RUNNING and env.store.get("t-y").warnings == []
+    for bad in ({"to": "merged"}, {"commit": "yes"}, {"reason": 3}, ["done"]):
+        r = await env.http.post(url.format("t-y"), headers=BEARER, json=bad)
+        assert r.status_code == 400 and r.json()["error"] == "bad_request", bad
+    r = await env.http.post(url.format("t-y"), headers=BEARER, content=b"not json")
+    assert r.status_code == 400
+    assert (await env.http.post(url.format("t-404"), headers=BEARER, json={})).status_code == 404
+    assert (await env.http.post(url.format("t-y"), json={"to": "cancelled"})).status_code == 401
+
+
 async def test_cancel(env: SimpleNamespace) -> None:
     add_task(env, "t-x")
     add_task(env, "t-done", TaskState.SUCCEEDED)

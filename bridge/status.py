@@ -125,12 +125,13 @@ def _row(task: Task, now: float) -> Row:
         if blocked:
             hint = (
                 f"its last CHANGELOG entry is BLOCKED but the task is still running. Look at it with "
-                f"`bridge open {task.id}`."
+                f"`bridge open {task.id}`; end it with `bridge state-update {task.id} --to failed --reason '...'`."
             )
         elif quiet > STUCK_S:
             hint = (
                 f"no worker output or progress entry for {ago(quiet)}; it may be stuck. Look at it with "
-                f"`bridge open {task.id}` (you can cancel it there)."
+                f"`bridge open {task.id}`. If its work is done: `bridge state-update {task.id}` (verifies, then "
+                "merges only if every check passes)."
             )
     return Row(task, last, last_entry, hint)
 

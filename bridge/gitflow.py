@@ -355,6 +355,39 @@ def check_rebased(
     return True, f"{own} commit(s) on {branch}, rebased onto {target_branch}"
 
 
+def commit_all(worktree: Path, message: str, *, excludes_file: Path | None = None) -> str:
+    """Commit everything uncommitted in the worktree (what `uncommitted_changes` lists, with the
+    same excludes file, so files Bridge wrote for the worker stay out). The repo's own identity,
+    no attribution trailer. Returns the new commit's sha."""
+    wt = Path(worktree)
+    args = ["-c", f"core.excludesFile={excludes_file}"] if excludes_file is not None else []
+    _git(wt, *args, "add", "--all", what="git add")
+    _git(wt, "commit", "--quiet", "-m", message, env=_env(_identity_env(wt)), what="git commit")
+    return _git(wt, "rev-parse", "HEAD")
+
+
+def rebase_fixes(check_message: str) -> bool:
+    """True if a check_rebased failure is one a rebase onto the target fixes (not rebased yet, or
+    still carrying the snapshot), rather than e.g. a forbidden file in the branch."""
+    return " is not rebased onto " in check_message or " still contains the snapshot " in check_message
+
+
+def rebase_onto_target(worktree: Path, task_id: str, target_branch: str) -> tuple[bool, str]:
+    """Do the worker's rebase for it: `git rebase --onto <target> refs/bridge/base/<id>` in the
+    worktree, which also leaves the snapshot of the user's uncommitted work out. On a conflict the
+    rebase is aborted (the branch is left as it was) and the message names the files."""
+    _check_task_id(task_id)
+    _branch, base_ref = _names(task_id)
+    wt = Path(worktree)
+    p = _run(wt, "rebase", "--onto", f"refs/heads/{target_branch}", base_ref, env=_env(_identity_env(wt)))
+    if p.returncode == 0:
+        return True, ""
+    conflicts = _run(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
+    _run(wt, "rebase", "--abort")
+    files = f" (conflicts in {', '.join(conflicts[:5])}{', ...' if len(conflicts) > 5 else ''})" if conflicts else ""
+    return False, f"rebasing onto {target_branch} failed{files}: {_first_line((p.stderr or p.stdout).strip())}"
+
+
 def merge(repo: Path, task_id: str, target_branch: str) -> tuple[bool, str]:
     """M12. Fast-forward target_branch to bridge/<id>. If a checkout has target_branch checked out
     (git worktree list --porcelain), run `git merge --ff-only` there; else move the ref with

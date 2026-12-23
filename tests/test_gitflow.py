@@ -386,3 +386,53 @@ def test_cleanup_keep_branch_and_already_deleted_dir(repo, wt_root):
     gitflow.cleanup(repo, TID, info.path, delete_branch=False)
     assert git(repo, "branch", "--list", info.branch) != ""
     assert str(info.path) not in git(repo, "worktree", "list")
+
+
+# ---------------------------------------------------------------------------- state-update helpers
+
+
+def test_commit_all_commits_what_status_lists(repo, wt_root, tmp_path):
+    info = gitflow.prepare_worktree(repo, TID, wt_root, None)
+    excludes = tmp_path / "excludes"
+    excludes.write_text("bridge-written.json\n")
+    (info.path / "a.txt").write_text("a1\nworker edit\n")
+    (info.path / "new.txt").write_text("new\n")
+    (info.path / "ignored.txt").write_text("ignored by the repo\n")
+    (info.path / "bridge-written.json").write_text("{}\n")
+    sha = gitflow.commit_all(info.path, "Commit leftover work", excludes_file=excludes)
+    assert sha == git(info.path, "rev-parse", "HEAD")
+    assert git(info.path, "show", "--name-only", "--format=", sha).split() == ["a.txt", "new.txt"]
+    assert git(info.path, "log", "-1", "--format=%B").strip() == "Commit leftover work"  # no trailer
+    assert gitflow.uncommitted_changes(info.path, excludes_file=excludes) == []
+
+
+def test_rebase_onto_target_leaves_the_snapshot_out(repo, wt_root):
+    dirty(repo)
+    info = gitflow.prepare_worktree(repo, TID, wt_root, None)
+    commit_file(info.path, "feature.txt", "work\n", "worker change")
+    commit_file(repo, "b.txt", "b1\nuser commit\n", "user commit on main")
+    ok, msg = gitflow.check_rebased(repo, TID, "main")
+    assert not ok and gitflow.rebase_fixes(msg)
+    assert gitflow.rebase_onto_target(info.path, TID, "main") == (True, "")
+    ok, msg = gitflow.check_rebased(repo, TID, "main")
+    assert ok, msg
+    assert "user edit" not in git(info.path, "show", "HEAD:a.txt")
+
+
+def test_rebase_onto_target_conflict_leaves_the_branch_as_it_was(repo, wt_root):
+    info = gitflow.prepare_worktree(repo, TID, wt_root, None)
+    before = commit_file(info.path, "b.txt", "b1\nworker\n", "worker change")
+    commit_file(repo, "b.txt", "b1\nuser\n", "user commit on main")
+    ok, msg = gitflow.rebase_onto_target(info.path, TID, "main")
+    assert not ok and "conflicts in b.txt" in msg
+    assert git(info.path, "rev-parse", "HEAD") == before
+    assert git(info.path, "status", "--porcelain") == ""  # rebase aborted, nothing in progress
+
+
+def test_rebase_fixes_only_rebase_problems():
+    assert gitflow.rebase_fixes("x is not rebased onto main; run `git rebase --onto main refs/bridge/base/t`")
+    assert gitflow.rebase_fixes("x still contains the snapshot of the user's uncommitted work; run `...`")
+    assert not gitflow.rebase_fixes(
+        "x commits .cursor/mcp.json, which Bridge wrote into the worktree and must not be merged; remove it from "
+        "the branch (...), then run `git rebase --onto main refs/bridge/base/t`"
+    )

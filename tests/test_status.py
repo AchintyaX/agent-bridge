@@ -79,13 +79,14 @@ def test_quiet_running_task_is_flagged(bridge_home: Path, capsys) -> None:
     _add("t-queued", TaskState.QUEUED, age_s=3600, ended_s=3600)  # only running tasks get the hint
     out = _run(capsys)
     assert "! t-quiet: no worker output or progress entry for 15m; it may be stuck" in out
-    assert "bridge open t-quiet" in out
+    assert "bridge open t-quiet" in out and "`bridge state-update t-quiet` (verifies, then merges only if" in out
     assert "t-busy:" not in out and "t-queued:" not in out
 
 
 def test_blocked_entry_on_a_running_task_is_flagged(bridge_home: Path, capsys) -> None:
     _add("t-blk", TaskState.RUNNING, quiet_s=10, changelog="## 2026-12-23T10:00:00Z — BLOCKED — need a login\n")
-    assert "! t-blk: its last CHANGELOG entry is BLOCKED" in _run(capsys)
+    out = _run(capsys)
+    assert "! t-blk: its last CHANGELOG entry is BLOCKED" in out and "state-update t-blk --to failed" in out
 
 
 def test_needs_user_shows_what_to_do(bridge_home: Path, capsys) -> None:

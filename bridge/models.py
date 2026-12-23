@@ -47,6 +47,7 @@ class ErrorKind(StrEnum):
     CRASHED = "crashed"  # non-zero exit / no result, unknown cause (M9)
     SETUP_FAILED = "setup_failed"  # worktree / sandbox / config could not be prepared (M2/M3)
     VERIFICATION_FAILED = "verification_failed"  # Bridge's own verification failed (M10)
+    MARKED_FAILED = "marked_failed"  # the user ended it as failed (`bridge state-update --to failed`)
 
 
 NEEDS_USER_KINDS = frozenset(

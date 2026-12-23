@@ -19,7 +19,7 @@ from bridge import store as store_mod
 from bridge.adapters.base import LaunchSpec
 from bridge.config import Config
 from bridge.models import ErrorInfo, ErrorKind, Harness, Task, TaskSpec, TaskState, WorkerEvent
-from bridge.runner import SubmitError, TaskService, needs_user_sentence
+from bridge.runner import StateUpdateError, SubmitError, TaskService, needs_user_sentence
 
 WORKER = r'''
 import json, os, sys, time
@@ -918,3 +918,125 @@ async def test_adapter_log_line_trims_the_log_but_every_line_is_parsed(env):
     assert t.session_id == "sess-1"  # the init line was parsed even though it wasn't logged
     logged = paths.task_log_file(t.id).read_text()
     assert '"init"' not in logged and '"result" ' in logged
+
+
+# --- state_update: finishing a stuck task by hand ------------------------------------------------
+
+
+async def _stuck(env, modes=("sleep",), **spec_kw):
+    """A task whose worker is running and silent (the `sleep` worker), with its pid."""
+    svc, adapter = env.service(list(modes))
+    task = await svc.submit(env.spec(**spec_kw))
+    for _ in range(100):
+        if svc.get(task.id).pid and svc.get(task.id).state is TaskState.RUNNING:
+            break
+        await asyncio.sleep(0.05)
+    pid = svc.get(task.id).pid
+    assert pid
+    return svc, task, pid
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+async def test_state_update_verifies_and_merges_a_stuck_tasks_work(env):
+    svc, task, pid = await _stuck(env)
+    t = await svc.state_update(task.id)
+    assert _gone(pid)  # the worker is stopped before Bridge takes over
+    t = await finish(svc, t)
+    assert t.state is TaskState.SUCCEEDED and t.merged_commit == "deadbeef"
+    assert t.verification_report[0]["exit_code"] == 0
+    assert any(w.startswith("finished by hand: the worker was stopped by `bridge state-update`") for w in t.warnings)
+    changelog = (Path(t.docs_path) / "CHANGELOG.md").read_text()
+    assert "— Finished by state-update" in changelog and "merges it only if every check passes" in changelog
+    assert env.git.cleaned == [task.id]
+
+
+async def test_state_update_never_merges_failing_work(env):
+    svc, task, _pid = await _stuck(env, verification=["false"])
+    t = await finish(svc, await svc.state_update(task.id))
+    assert t.state is TaskState.FAILED and t.error.kind is ErrorKind.VERIFICATION_FAILED
+    assert env.git.cleaned == [] and t.resumes == 0  # no worker to resume, nothing merged
+
+
+async def test_state_update_refuses_uncommitted_work_and_changes_nothing(env):
+    svc, task, pid = await _stuck(env)
+    env.git.dirty = [[" M app.py", "?? notes.txt"]]
+    with pytest.raises(StateUpdateError, match=r"uncommitted changes \(2 path\(s\): app.py, notes.txt\).*--commit"):
+        await svc.state_update(task.id)
+    assert not _gone(pid) and svc.get(task.id).state is TaskState.RUNNING and svc.get(task.id).warnings == []
+    await svc.cancel(task.id)
+
+
+async def test_state_update_commit_commits_then_verifies(env, monkeypatch):
+    commits: list[tuple[Path, str, Path | None]] = []
+    monkeypatch.setattr(gitflow, "commit_all", lambda wt, msg, *, excludes_file=None: commits.append(
+        (wt, msg, excludes_file)) or "c0ffee")  # fmt: skip
+    svc, task, _pid = await _stuck(env)
+    env.git.dirty = [[" M app.py"], [" M app.py"]]  # the check before stopping, then the one before committing
+    t = await finish(svc, await svc.state_update(task.id, commit=True))
+    assert t.state is TaskState.SUCCEEDED
+    ((wt, msg, excludes),) = commits
+    assert wt == Path(t.worktree_path) and excludes is not None and "finished by hand" in msg
+    assert "Claude" not in msg and "Co-authored" not in msg
+
+
+async def test_state_update_rebases_for_the_worker(env, monkeypatch):
+    rebases: list[str] = []
+    monkeypatch.setattr(gitflow, "rebase_onto_target", lambda wt, tid, target: rebases.append(target) or (True, ""))
+    svc, task, _pid = await _stuck(env)
+    env.git.rebased = [(False, "bridge/x is not rebased onto main; run `git rebase --onto main refs/bridge/base/x`")]
+    t = await finish(svc, await svc.state_update(task.id))
+    assert rebases == ["main"] and t.state is TaskState.SUCCEEDED
+
+
+async def test_state_update_rebase_conflict_needs_the_user(env, monkeypatch):
+    failed = (False, "rebasing onto main failed (conflicts in app.py): ...")
+    monkeypatch.setattr(gitflow, "rebase_onto_target", lambda wt, tid, target: failed)
+    svc, task, _pid = await _stuck(env)
+    env.git.rebased = [(False, "bridge/x is not rebased onto main; run `git rebase --onto main refs/bridge/base/x`")]
+    t = await finish(svc, await svc.state_update(task.id))
+    assert t.state is TaskState.NEEDS_USER and t.error.kind is ErrorKind.MERGE_CONFLICT
+    assert "conflicts in app.py" in t.error.message and env.git.cleaned == []
+
+
+async def test_state_update_to_failed_and_cancelled(env):
+    svc, task, pid = await _stuck(env)
+    with pytest.raises(StateUpdateError, match="needs a --reason"):
+        await svc.state_update(task.id, to="failed")
+    t = await svc.state_update(task.id, to="failed", reason="the API it needs is down")
+    assert t.state is TaskState.FAILED and t.error.kind is ErrorKind.MARKED_FAILED and _gone(pid)
+    assert t.error.message == "the API it needs is down" and t.error.source == "user"
+    assert "— Finished by state-update" in (Path(t.docs_path) / "CHANGELOG.md").read_text()
+    svc2, task2, pid2 = await _stuck(env)
+    t2 = await svc2.state_update(task2.id, to="cancelled")
+    assert t2.state is TaskState.CANCELLED and _gone(pid2)
+    assert any("cancelled by `bridge state-update`" in w for w in t2.warnings)
+
+
+async def test_state_update_refuses_finished_and_unstarted_tasks(env):
+    svc, task, _pid = await _stuck(env)
+    await svc.cancel(task.id)
+    with pytest.raises(StateUpdateError, match="has already ended"):
+        await svc.state_update(task.id)
+    queued = Task(id="t-q", spec=env.spec(), state=TaskState.QUEUED)
+    env.store.create(queued)
+    with pytest.raises(StateUpdateError, match="hasn't started yet"):
+        await svc.state_update("t-q")
+    with pytest.raises(KeyError):
+        await svc.state_update("t-nope")
+
+
+async def test_state_update_does_not_rebase_what_a_rebase_cant_fix(env, monkeypatch):
+    rebases: list[str] = []
+    monkeypatch.setattr(gitflow, "rebase_onto_target", lambda wt, tid, target: rebases.append(target) or (True, ""))
+    svc, task, _pid = await _stuck(env)
+    env.git.rebased = [(False, "bridge/x commits .cursor/mcp.json, which Bridge wrote ...; then run `git rebase "
+                               "--onto main refs/bridge/base/x`")] * 2  # fmt: skip
+    t = await finish(svc, await svc.state_update(task.id))
+    assert rebases == [] and t.state is TaskState.NEEDS_USER and t.error.kind is ErrorKind.MERGE_CONFLICT

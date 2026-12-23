@@ -27,4 +27,13 @@ A `needs_user` task is waiting on a person: a CLI login, a usage limit, a blocke
 
 On "cancel" / "stop", call `cancel_task(task_id)` and report the final state. Bridge kills the worker's processes; the worktree and branch are kept for inspection, and the user removes them by hand when done (see the `bridge-review` skill).
 
+## Stuck, but the work looks done
+
+A worker can hang after finishing its work (its commits are there, its last entry may be missing). Only when the **user** says so, run from a shell:
+
+- `bridge state-update <task_id>`: Bridge stops the worker, rebases its commits onto the target if needed, runs the verification commands, and merges only if every one passes. Exit codes are those of `bridge wait`; `2` means it refused and changed nothing (read the line: usually uncommitted changes, which need the user's OK for `--commit`).
+- `bridge state-update <task_id> --to failed --reason "<why>"` or `--to cancelled` ends it instead.
+
+Never run it on your own judgement that a task is stuck, and never from inside a Bridge worker (it refuses).
+
 For what a finished task did, use the `bridge-review` skill.

@@ -16,7 +16,7 @@ import os
 import signal
 import subprocess
 import time
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -44,6 +44,13 @@ _PI_REPO_SKILL_DIRS = (".agents/skills", ".pi/skills")
 
 class SubmitError(Exception):
     """Spec rejected (M1) or caller not allowed (M6). str(e) is shown to the caller."""
+
+
+class StateUpdateError(Exception):
+    """state_update refused: the message says why and what to do instead. Nothing was changed."""
+
+
+STATE_UPDATE_TITLE = "Finished by state-update"
 
 
 @dataclass
@@ -96,6 +103,7 @@ class TaskService:
         self._live: dict[str, Task] = {}  # tasks this process is driving (the object the runner mutates)
         self._procs: dict[str, asyncio.subprocess.Process] = {}
         self._runners: dict[str, asyncio.Task[None]] = {}
+        self._contexts: dict[str, _RunContext] = {}  # prepared runs, for state_update to take over
         self._events: dict[str, asyncio.Event] = {}
         self._wait_watchers: dict[str, DocsWatcher] = {}
         self._run_watchers: dict[str, DocsWatcher] = {}
@@ -217,6 +225,109 @@ class TaskService:
         self._finish(task, TaskState.CANCELLED, None)
         await self._kill(task_id)
         return task
+
+    async def state_update(
+        self, task_id: str, *, to: str = "done", reason: str | None = None, commit: bool = False
+    ) -> Task:
+        """Finish an unfinished task by hand (`bridge state-update`): the worker is stuck, but
+        its work may be done.
+
+        to="done": stop the worker, commit what it left uncommitted (only with commit=True),
+        rebase onto the target if the worker didn't, then verify and merge exactly as for a
+        normal task: it succeeds only if every verification command passes. Runs in the
+        background; returns once the worker is stopped.
+        to="failed" (needs reason) / "cancelled": stop the worker and end the task that way.
+
+        Raises StateUpdateError, having changed nothing, when the task can't be finished that way."""
+        task = self.get(task_id)
+        if task.state.terminal:
+            raise StateUpdateError(
+                f"Task {task.id} has already ended ({task.state}); state-update only changes unfinished tasks."
+            )
+        if to == "cancelled":
+            self._note_state_update(task, "cancelled by `bridge state-update`")
+            return await self.cancel(task_id)
+        if to == "failed":
+            why = (reason or "").strip()
+            if not why:
+                raise StateUpdateError("--to failed needs a --reason, which is recorded as the task's error.")
+            self._note_state_update(task, f"marked failed by `bridge state-update`: {why}")
+            self._finish(task, TaskState.FAILED, ErrorInfo(ErrorKind.MARKED_FAILED, why, source="user"))
+            await self._kill(task_id)
+            return task
+        if to != "done":
+            raise StateUpdateError(f"unknown target {to!r}: use done, failed or cancelled")
+        ctx = self._contexts.get(task_id)
+        if task.state is not TaskState.RUNNING or ctx is None:
+            doing = {
+                TaskState.QUEUED: "hasn't started yet",
+                TaskState.VERIFYING: "is already being verified",
+                TaskState.MERGING: "is already being merged",
+            }.get(task.state, f"is {task.state}")
+            raise StateUpdateError(
+                f"Task {task.id} {doing}, so there's no stuck worker to finish for it. Wait for it, or end it "
+                "with --to failed --reason '...' or --to cancelled."
+            )
+        dirty = await self._uncommitted(ctx)
+        if dirty and not commit:
+            shown = ", ".join(line[3:] for line in dirty[:5]) + (", ..." if len(dirty) > 5 else "")
+            raise StateUpdateError(
+                f"The worktree {ctx.worktree} has uncommitted changes ({len(dirty)} path(s): {shown}). Bridge "
+                "verifies and merges only committed work: pass --commit to commit them first, or end the task "
+                "with --to failed / --to cancelled."
+            )
+        if task.state is not TaskState.RUNNING:  # the worker finished while we looked
+            raise StateUpdateError(
+                f"Task {task.id} is now {task.state}: its worker finished on its own. Follow it with "
+                f"`bridge wait {task.id}`."
+            )
+        # Stop the runner: cancelling it kills the worker's process group (see _run_worker).
+        runner = self._runners.get(task_id)
+        if runner is not None and not runner.done():
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+        if task.state.terminal:  # it finished on its own just now
+            return task
+        self._live[task.id] = task
+        self._note_state_update(
+            task,
+            "the worker was stopped by `bridge state-update`; Bridge verifies its committed work and merges it "
+            "only if every check passes",
+        )
+
+        async def steps() -> None:
+            if commit and await self._uncommitted(ctx):
+                message = "Commit work left uncommitted when the task was finished by hand"
+                await asyncio.to_thread(gitflow.commit_all, ctx.worktree, message, excludes_file=ctx.excludes_file)
+            ok, msg = await self._check_rebased(task, ctx)
+            if not ok and gitflow.rebase_fixes(msg):
+                done, why = await asyncio.to_thread(
+                    gitflow.rebase_onto_target, ctx.worktree, task.id, task.spec.target_branch
+                )
+                if not done:
+                    self._merge_conflict(task, why)
+                    return
+            # The worker is gone: nothing to resume, so any failure from here ends the task.
+            await self._verify_and_merge(task, ctx, allow_resume=False)
+
+        self._runners[task_id] = asyncio.create_task(self._drive(task, steps), name=f"bridge-state-update-{task_id}")
+        return task
+
+    def _note_state_update(self, task: Task, what: str) -> None:
+        """A warning on the task and a CHANGELOG entry, so the dashboards and the caller see that a
+        person finished it, not the worker."""
+        task.warnings.append(f"finished by hand: {what}")
+        self._save(task)
+        if not task.docs_path:
+            return
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        entry = f"\n## {stamp} — {STATE_UPDATE_TITLE}\n\nBridge: {what}.\n"
+        try:
+            with (Path(task.docs_path) / "CHANGELOG.md").open("a", encoding="utf-8") as fh:
+                fh.write(entry)
+        except OSError as e:
+            task.warnings.append(f"could not add the state-update entry to CHANGELOG.md: {e}")
+            self._save(task)
 
     def changed(self) -> asyncio.Event:
         """An event that gets set the next time any task is created or saved (the dashboards' SSE
@@ -387,13 +498,22 @@ class TaskService:
     # ------------------------------------------------------------------ lifecycle
 
     async def _run(self, task: Task) -> None:
-        try:
+        async def steps() -> None:
             ctx = await self._prepare(task)
             if ctx is None or task.state.terminal:
                 return
+            self._contexts[task.id] = ctx
             if not await self._run_worker(task, ctx, ctx.prompt, resume=None):
                 return
             await self._verify_and_merge(task, ctx)
+
+        await self._drive(task, steps)
+
+    async def _drive(self, task: Task, steps: Callable[[], Awaitable[None]]) -> None:
+        """Run a task's steps; whatever happens, never leave it hanging. The runner coroutine of a
+        task (in self._runners) is always one of these."""
+        try:
+            await steps()
         except asyncio.CancelledError:
             await self._kill(task.id)
             raise
@@ -413,6 +533,7 @@ class TaskService:
                 self._release_cursor_auth(task)
                 self._save(task)
                 self._live.pop(task.id, None)
+                self._contexts.pop(task.id, None)
 
     async def _prepare(self, task: Task) -> _RunContext | None:
         """M2 worktree + docs dir; M3/M13 harness config and env. Failure -> setup_failed.
@@ -679,6 +800,10 @@ class TaskService:
                 ),
             )
             await self._kill(task.id)
+        except asyncio.CancelledError:
+            # Kill now, while the process is still in self._procs: the finally below forgets it.
+            await self._kill(task.id)
+            raise
         finally:
             docs_poller.cancel()
             _, pending = await asyncio.wait(readers, timeout=self.READER_DRAIN_S)
@@ -934,8 +1059,8 @@ class TaskService:
         self._save(task)
         return True
 
-    async def _verify_and_merge(self, task: Task, ctx: _RunContext) -> None:
-        if not await self._check_and_verify(task, ctx, allow_resume=True):
+    async def _verify_and_merge(self, task: Task, ctx: _RunContext, *, allow_resume: bool = True) -> None:
+        if not await self._check_and_verify(task, ctx, allow_resume=allow_resume):
             return
         if not self._set_state(task, TaskState.MERGING):
             return
@@ -953,7 +1078,7 @@ class TaskService:
             return
         target = task.spec.target_branch
         ok, msg = await asyncio.to_thread(gitflow.merge, ctx.repo, task.id, target)
-        if not ok and self._can_resume(task):
+        if not ok and allow_resume and self._can_resume(task):
             if not await self._resume_for_rebase(task, ctx, msg):
                 return
             if not await self._check_and_verify(task, ctx, allow_resume=False):

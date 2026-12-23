@@ -14,6 +14,7 @@ flowchart TB
         CU["Cursor"]
         PI["Pi"]
         TUI["bridge tui · bridge open"]
+        CLI["bridge wait · status<br>state-update"]
     end
 
     subgraph server["Bridge server · 127.0.0.1:7878 · one process"]
@@ -48,6 +49,8 @@ flowchart TB
 
     CC & CU & PI -- "MCP tools" --> AUTH
     TUI --> DASH
+    CLI -- "SSE · state-update" --> DASH
+    CLI -. "bridge status reads" .-> STORE
     AD -- "spawn · stream events" --> W
     VER -- "run checks" --> WT
     GIT -- "fast-forward merge" --> REPO
@@ -70,14 +73,15 @@ flowchart TB
 | Part | Where | What it does |
 |---|---|---|
 | MCP endpoint | `bridge/server.py` | Streamable HTTP on `/mcp`, bound to loopback only. Checks the `Origin` header, then accepts either the bearer token in `~/.bridge/token` or, on its own, the worker token of an unfinished task in `X-Bridge-Task`, which gets worker rights only. Harnesses reach it through the `bridge mcp` stdio relay, which adds the right header. |
-| `TaskService` | `bridge/runner.py` | The one core API: submit, wait, cancel, report an issue, and the task lifecycle. The MCP tools, the `bridge` CLI and the dashboards are all thin clients of it. |
+| `TaskService` | `bridge/runner.py` | The one core API: submit, wait, cancel, finish a stuck task by hand (`state_update`), report an issue, and the task lifecycle. The MCP tools, the `bridge` CLI and the dashboards are all thin clients of it. |
 | Task store | `bridge/store.py` | SQLite, one row per task. Every state change is written before anyone is notified. |
 | Adapters | `bridge/adapters/` | One per harness. Builds the command line, parses the CLI's event stream into common events, classifies how the process exited, and resumes a session. |
 | Sandbox | `bridge/sandbox.py` | Writes the `sandbox-exec` profile for each task: read anything except Bridge's token and task database, write only the task's worktree, docs folder and the CLI's own state folders. |
 | Harness config | `bridge/harness_config.py`, `bridge/protection.py` | A private CLI config per task, with prod protection in the form each CLI enforces: deny rules for Claude Code and Cursor, a guard extension for Pi. |
 | Verifier | `bridge/verifier.py` | Runs the spec's verification commands in the worktree, under the same sandbox, with a time limit. |
 | Git flow | `bridge/gitflow.py` | Snapshot, worktree, rebase check, fast-forward merge, cleanup. Never pushes. |
-| Dashboards | `bridge/api.py`, `bridge/tui/`, `bridge/web/` | Read-only views plus cancel, fed by one server-sent events (SSE) stream. |
+| Dashboard API and dashboards | `bridge/api.py`, `bridge/tui/`, `bridge/web/` | The `/api` routes behind the dashboards and the CLI: read-only views, cancel and state-update, and one server-sent events (SSE) stream of task changes. |
+| CLI | `bridge/cli.py`, `bridge/waiting.py`, `bridge/status.py`, `bridge/state_update.py` | `bridge wait` follows the SSE stream until a task needs its caller. `bridge state-update` asks the server to finish a stuck task. `bridge status` reads the task database and docs files directly and changes nothing, so it works with the server down. |
 
 ## A task from start to finish
 
@@ -87,6 +91,7 @@ The caller hands Bridge a task and then only waits. Bridge drives the rest: it p
 sequenceDiagram
     autonumber
     participant C as Caller
+    participant BW as bridge wait
     participant S as Bridge
     participant DB as SQLite
     participant G as Git
@@ -95,7 +100,10 @@ sequenceDiagram
     C->>S: submit_task(spec)
     S->>G: repo + target branch exist?
     S->>DB: insert task, queued
-    S-->>C: task_id (at once)
+    S-->>C: task_id, wait_command (at once)
+    C->>BW: run in the background
+    BW->>S: GET /api/events (SSE)
+    note over C: the agent is idle:<br>nothing lands in its context
 
     rect rgba(59, 130, 246, 0.12)
     note over S,G: Prepare
@@ -119,11 +127,6 @@ sequenceDiagram
     S->>S: classify exit
     end
 
-    loop each ≤ 50 s, until terminal
-        C->>S: wait_task(id)
-        S-->>C: state + new docs entries
-    end
-
     rect rgba(34, 197, 94, 0.14)
     note over S,W: Verify and merge
     S->>DB: verifying
@@ -135,14 +138,15 @@ sequenceDiagram
     S->>DB: succeeded + commit
     end
 
-    C->>S: wait_task(id)
-    S-->>C: succeeded
+    S-->>BW: task event: succeeded
+    BW-->>C: one line, exit 0<br>(wakes the agent)
 ```
 
 A few things in this flow are deliberate:
 
 - **`submit_task` returns at once.** The work runs in an `asyncio` task owned by the server, not inside the caller's tool call. Client tool-call limits (Cursor's is 60 s) can't cut a task short.
-- **`wait_task` is a long poll capped at 50 s, with a short reply.** It wakes on an in-memory event that fires on every state change and returns as soon as the task finishes, or when the time is up. The reply is a short status, and with the caller's `cursor` an unchanged task is one line. If the caller drops the connection, nothing is lost: the state lives in SQLite and the next `wait_task` picks up where the last one stopped.
+- **Waiting costs the caller nothing.** `submit_task` returns a `wait_command`, `bridge wait <task-id>`, which the agent runs as a background shell command. It follows the same SSE stream as the dashboards, and exits when the task finishes or needs the user, printing one line and an exit code for the outcome. Claude Code and the Cursor CLI wake the agent when a background command exits, so while the task runs no status replies land in the agent's context. If the stream drops, or the task isn't in it, `bridge wait` polls `get_task` every 5 seconds instead. It gives up only after 2 minutes without reaching the server, and picks up a rotated token without restarting.
+- **`wait_task` is the fallback: a long poll capped at 50 s, with a short reply.** For callers that can't run a shell command. It wakes on an in-memory event that fires on every state change and returns as soon as the task finishes, or when the time is up. The reply is a short status, and with the caller's `cursor` an unchanged task is one line. If the caller drops the connection, nothing is lost: the state lives in SQLite and the next `wait_task` picks up where the last one stopped.
 - **Progress comes from files, not chatter.** The worker appends dated entries to `DECISIONS.md` and `CHANGELOG.md`. Bridge streams new entries to the caller and the dashboards. A `BLOCKED — <reason>` entry stops the task as `needs_user`.
 
 ## Inside the runner: checks and the one resume
@@ -266,6 +270,7 @@ Bridge assumes every part can fail: the worker, the caller's connection, the ser
 | The caller disconnects or its tool call times out | Nothing happens to the task. State lives in SQLite. `wait_task` resumes from there, and the long poll stays under every client's tool-call limit. |
 | The Bridge server stops | On shutdown, pending `wait_task` calls return the current state, running tasks are marked `failed` / `crashed`, and their workers are killed. With `bridge setup`, launchd restarts the server (`KeepAlive`). |
 | The server dies without shutting down cleanly | On start, Bridge finds tasks still marked active. It stops a leftover worker only if the stored pid is really that task's worker, then marks the task `failed` / `crashed`. No task stays "running" forever. |
+| A worker hangs after its work is done | `bridge state-update` cancels its runner (killing the worker's process group) and starts a new one on the same prepared task that runs the usual checks: clean worktree (or `--commit`), rebase, verification, fast-forward merge. With no worker left to resume, any failure ends the task. |
 | An unexpected bug in Bridge itself | `_run` catches everything: the worker is killed and the task ends as `failed` / `crashed` with the error, never left hanging. |
 | A worker tries to escape its task | `sandbox-exec` denies writes outside its worktree and docs folder, and git writes outside its own branch. Prod protection denies risky commands and MCP tools. It can't read the Bridge token or the task database, so it only holds its own task's token, which lets it read its own task and report issues, nothing else. The Pi guard fails closed: a Pi worker never runs without it. |
 

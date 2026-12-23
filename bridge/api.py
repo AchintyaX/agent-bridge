@@ -52,7 +52,7 @@ from bridge.adapters import get_adapter
 from bridge.config import local_base_url
 from bridge.docswatch import DOCS_FILES, DocsWatcher
 from bridge.models import DocsEntry, Harness, Task, TaskState, WorkerEvent
-from bridge.runner import needs_user_sentence
+from bridge.runner import StateUpdateError, needs_user_sentence
 from bridge.server import (
     TokenSource,
     _bearer_ok,
@@ -786,6 +786,27 @@ def build_routes(dash: Dashboard) -> list[BaseRoute]:
             return _error(404, "not_found")
         return JSONResponse(dash.clean({"task": task.to_dict()}, task))
 
+    async def state_update(request: Request) -> Response:
+        """Finish a stuck task by hand: {"to": "done"|"failed"|"cancelled", "reason": str, "commit": bool}."""
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return _error(400, "bad_request", 'send a JSON object like {"to": "done"}')
+        to, reason, commit = body.get("to", "done"), body.get("reason"), body.get("commit", False)
+        if to not in ("done", "failed", "cancelled") or not isinstance(commit, bool) or not (
+            reason is None or isinstance(reason, str)
+        ):
+            return _error(400, "bad_request", "to must be done, failed or cancelled; commit a boolean; reason a string")
+        try:
+            task = await service.state_update(request.path_params["task_id"], to=to, reason=reason, commit=commit)
+        except KeyError:
+            return _error(404, "not_found")
+        except StateUpdateError as e:
+            return _error(409, "refused", str(e))
+        return JSONResponse(dash.clean({"task": task.to_dict()}, task))
+
     async def events(_: Request) -> Response:
         stream = dash.open_stream()
         if stream is None:
@@ -836,6 +857,7 @@ def build_routes(dash: Dashboard) -> list[BaseRoute]:
         Route("/api/tasks/{task_id}", get_task, methods=["GET"]),
         Route("/api/tasks/{task_id}/activity", activity, methods=["GET"]),
         Route("/api/tasks/{task_id}/cancel", cancel, methods=["POST"]),
+        Route("/api/tasks/{task_id}/state-update", state_update, methods=["POST"]),
         Route("/api/events", events, methods=["GET"]),
         Route("/api/ui-session", ui_session, methods=["POST"]),
         Route("/api/{rest:path}", api_not_found, methods=any_method),
