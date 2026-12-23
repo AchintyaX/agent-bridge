@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from bridge import doctor, gitflow, harness_config, paths, prompt, sandbox, verifier
+from bridge import gitflow, harness_config, install, paths, prompt, sandbox, verifier
 from bridge import store as store_mod
 from bridge.adapters import get_adapter
 from bridge.adapters.base import Adapter, LaunchSpec
@@ -527,8 +527,7 @@ class TaskService:
                     "prod protection is on, but Bridge's Pi guard extension is missing "
                     f"({PI_GUARD_PATH}), so the Pi worker can't run protected. Reinstall Bridge."
                 )
-            token = doctor.read_token()
-            bridge_mcp = harness_config.pi_bridge_mcp_entry(doctor.mcp_url(cfg), token) if token else None
+            bridge_mcp = harness_config.pi_bridge_mcp_entry(install.bridge_executable())
             harness_config.build_pi_agent_dir(ctx.pi_dir, bridge_mcp=bridge_mcp)
         if ctx.excludes_file.is_symlink():
             ctx.excludes_file.unlink()
@@ -565,6 +564,7 @@ class TaskService:
             harness=task.spec.harness,
             runtime_write_paths=runtime_write,
             protected_files=protected,
+            unreadable_files=paths.secret_files(),
             extra_write_paths=cfg.extra_write_paths,
         )
         if ctx.profile.is_symlink():

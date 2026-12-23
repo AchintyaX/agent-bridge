@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import bridge
 from bridge import config, paths
@@ -126,6 +127,32 @@ def read_token() -> str | None:
         return paths.token_file().read_text().strip() or None
     except OSError:
         return None
+
+
+def claude_config_file() -> Path:
+    return Path.home() / ".claude.json"
+
+
+def token_exposures(token: str) -> list[Path]:
+    """Harness config files that contain the token (older setups wrote it into the MCP entries;
+    workers read those files, so a token there is a token every worker has)."""
+    found = []
+    for f in (claude_config_file(), cursor_mcp_file(), pi_mcp_file()):
+        try:
+            if token in f.read_text(errors="replace"):
+                found.append(f)
+        except OSError:
+            continue
+    return found
+
+
+def _relay_entry_problem(entry: dict[str, Any]) -> str | None:
+    """Why an mcp.json `bridge` entry isn't the `bridge mcp` relay, or None if it is."""
+    if "url" in entry:
+        return "`bridge` is an older URL entry that holds the token"
+    if entry.get("args") != ["mcp"] or not str(entry.get("command", "")).endswith("bridge"):
+        return f"`bridge` runs {entry.get('command')!r} {entry.get('args')!r}, expected `bridge mcp`"
+    return None
 
 
 def _out(cp: subprocess.CompletedProcess[str]) -> str:
@@ -278,22 +305,32 @@ def _pi_version_check(cfg: config.Config) -> Check | None:
 
 
 def _server_check(cfg: config.Config) -> Check:
-    url = f"http://{cfg.host}:{cfg.port}/health"
-    token = read_token()
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    fix = (
-        f"run `bridge setup`, or `launchctl kickstart -k gui/{os.getuid()}/{LAUNCHD_LABEL}`; "
-        f"logs: {paths.bridge_home() / 'logs'}"
-    )
+    base = f"http://{cfg.host}:{cfg.port}"
+    url = f"{base}/health"
+    restart = f"launchctl kickstart -k gui/{os.getuid()}/{LAUNCHD_LABEL}"
+    fix = f"run `bridge setup`, or `{restart}`; logs: {paths.bridge_home() / 'logs'}"
     try:
-        status = _http_get(url, headers)
+        status = _http_get(url, {})
     except (OSError, ValueError) as e:
         return Check("Server", False, f"nothing answers on {url} ({e})", fix=fix)
-    if 200 <= status < 300:
-        return Check("Server", True, f"{url} answers")
+    if not 200 <= status < 300:
+        return Check("Server", False, f"{url} returned HTTP {status}", fix=fix)
+    token = read_token()
+    if token is None:
+        return Check("Server", False, f"{url} answers, but {paths.token_file()} is missing", fix="bridge setup")
+    try:
+        status = _http_get(f"{base}/api/tasks?scope=active", {"Authorization": f"Bearer {token}"})
+    except (OSError, ValueError) as e:
+        return Check("Server", False, f"{base}/api/tasks failed ({e})", fix=fix)
     if status in (401, 403):
-        return Check("Server", False, f"{url} rejected the token (HTTP {status})", fix="bridge setup")
-    return Check("Server", False, f"{url} returned HTTP {status}", fix=fix)
+        return Check(
+            "Server",
+            False,
+            f"{base} doesn't accept the token in {paths.token_file()} (HTTP {status}): it was started "
+            "with an older token",
+            fix=f"restart it (this fails running tasks): `{restart}`",
+        )
+    return Check("Server", True, f"{url} answers and accepts the token")
 
 
 def _claude_mcp_check(cfg: config.Config, installed: bool) -> Check:
@@ -303,7 +340,12 @@ def _claude_mcp_check(cfg: config.Config, installed: bool) -> Check:
     cp = _run([exe, "mcp", "get", "bridge"])
     if cp.returncode != 0:
         return Check("Claude MCP entry", False, "`bridge` MCP server not configured", fix="bridge setup")
-    return Check("Claude MCP entry", True, "`bridge` configured (user scope)")
+    kind = next((ln.split(":", 1)[1].strip() for ln in cp.stdout.splitlines() if ln.strip().startswith("Type:")), "")
+    if kind and kind != "stdio":
+        return Check(
+            "Claude MCP entry", False, f"`bridge` is an older {kind} entry that holds the token", fix="bridge setup"
+        )
+    return Check("Claude MCP entry", True, "`bridge` runs `bridge mcp` (user scope)")
 
 
 def _cursor_mcp_check(cfg: config.Config, installed: bool) -> Check:
@@ -320,14 +362,9 @@ def _cursor_mcp_check(cfg: config.Config, installed: bool) -> Check:
     entry = servers.get("bridge") if isinstance(servers, dict) else None
     if not isinstance(entry, dict):
         return Check("Cursor MCP entry", False, f"no `bridge` server in {f}", fix="bridge setup")
-    if entry.get("url") != mcp_url(cfg):
-        return Check(
-            "Cursor MCP entry",
-            False,
-            f"`bridge` points at {entry.get('url')!r}, expected {mcp_url(cfg)}",
-            fix="bridge setup",
-        )
-    return Check("Cursor MCP entry", True, f"`bridge` in {f}")
+    if (problem := _relay_entry_problem(entry)) is not None:
+        return Check("Cursor MCP entry", False, problem, fix="bridge setup")
+    return Check("Cursor MCP entry", True, f"`bridge` in {f} runs `bridge mcp`")
 
 
 def _pi_mcp_check(cfg: config.Config, installed: bool) -> Check:
@@ -345,17 +382,29 @@ def _pi_mcp_check(cfg: config.Config, installed: bool) -> Check:
     entry = servers.get("bridge") if isinstance(servers, dict) else None
     if not isinstance(entry, dict):
         return Check(name, False, f"no `bridge` server in {f}", fix="bridge setup")
-    if entry.get("url") != mcp_url(cfg):
-        return Check(
-            name, False, f"`bridge` points at {entry.get('url')!r}, expected {mcp_url(cfg)}", fix="bridge setup"
-        )
+    if (problem := _relay_entry_problem(entry)) is not None:
+        return Check(name, False, problem, fix="bridge setup")
     if entry.get("exposure") != "direct":
         return Check(name, False, "`bridge` is not `exposure: direct`, so Pi hides its tools", fix="bridge setup")
-    headers = entry.get("headers") if isinstance(entry.get("headers"), dict) else {}
-    if any(str(k).lower() == "x-bridge-task" for k in headers):
-        # Pi refuses to connect when a header names an unset variable.
-        return Check(name, False, "`bridge` sends X-Bridge-Task, so Pi can't connect", fix="bridge setup")
-    return Check(name, True, f"`bridge` in {f}")
+    env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
+    if "BRIDGE_TASK_TOKEN" in env:
+        # Pi refuses to start a server whose config names an unset variable.
+        return Check(name, False, "`bridge` passes BRIDGE_TASK_TOKEN, so Pi can't start it", fix="bridge setup")
+    return Check(name, True, f"`bridge` in {f} runs `bridge mcp`")
+
+
+def _token_check() -> Check:
+    token = read_token()
+    if token is None:
+        return Check("Token", False, f"{paths.token_file()} missing", fix="bridge setup")
+    exposed = token_exposures(token)
+    if exposed:
+        where = ", ".join(str(f) for f in exposed)
+        return Check(
+            "Token", False, f"the Bridge token is written in {where}, which workers can read",
+            fix="bridge setup (it replaces the entries and rotates the token)",
+        )
+    return Check("Token", True, "only in ~/.bridge/token (workers can't read it)")
 
 
 def _skills_check(name: str = "Skills", dest: Path | None = None) -> Check:
@@ -435,6 +484,7 @@ def run_checks() -> list[Check]:
     )
 
     checks.append(_server_check(cfg))
+    checks.append(_token_check())
     checks.append(_claude_mcp_check(cfg, _which(cfg.claude_bin) is not None))
     checks.append(_cursor_mcp_check(cfg, _which(cfg.cursor_bin) is not None))
     pi_here = pi_installed(cfg)

@@ -175,14 +175,16 @@ def build_pi_agent_dir(dest: Path, *, bridge_mcp: dict[str, Any] | None, user_pi
     return dest
 
 
-def pi_bridge_mcp_entry(url: str, token: str) -> dict[str, Any]:
-    """Bridge's entry in a Pi worker's mcp.json. The worker token header names a variable that
-    worker_env always sets: Pi refuses to connect when a header's variable is unset.
+def pi_bridge_mcp_entry(bridge_exe: str) -> dict[str, Any]:
+    """Bridge's entry in a Pi worker's mcp.json: the `bridge mcp` relay, with the worker token
+    passed through (worker_env always sets it). No bearer token: the relay can't read it inside
+    the sandbox, so the worker reaches Bridge with its own task's token only.
     `direct` exposure, because Pi's default (codemode) hides the tools from the model."""
     return {
-        "url": url,
+        "command": bridge_exe,
+        "args": ["mcp"],
+        "env": {"BRIDGE_TASK_TOKEN": "${BRIDGE_TASK_TOKEN}"},
         "exposure": "direct",
-        "headers": {"Authorization": f"Bearer {token}", "X-Bridge-Task": "${BRIDGE_TASK_TOKEN}"},
     }
 
 

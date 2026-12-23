@@ -13,7 +13,7 @@ import pytest
 import bridge
 from bridge import config, doctor, install
 
-TOKEN_HEADER_CLAUDE = "X-Bridge-Task: ${BRIDGE_TASK_TOKEN:-}"
+BRIDGE_EXE = "/fake/tools/bin/bridge"
 
 
 class FakeSystem:
@@ -168,16 +168,16 @@ def test_claude_mcp_add_exact_argv(fake):
     install.setup()
     claude = "/fake/claude-bin/claude"
     assert [claude, "mcp", "remove", "--scope", "user", "bridge"] in fake.calls
-    adds = fake.calls_starting(claude, "mcp", "add")
-    assert adds == [
-        [
-            claude, "mcp", "add", "--scope", "user", "--transport", "http", "bridge",
-            "http://127.0.0.1:7878/mcp",
-            "-H", f"Authorization: Bearer {token()}",
-            "-H", TOKEN_HEADER_CLAUDE,
-        ]
-    ]  # fmt: skip
-    assert "${BRIDGE_TASK_TOKEN:-}" in adds[0][-1]  # literal, unexpanded
+    adds = fake.calls_starting(claude, "mcp", "add-json")
+    assert len(adds) == 1
+    assert adds[0][:6] == [claude, "mcp", "add-json", "--scope", "user", "bridge"]
+    assert json.loads(adds[0][6]) == {
+        "type": "stdio",
+        "command": BRIDGE_EXE,
+        "args": ["mcp"],
+        "env": {"BRIDGE_TASK_TOKEN": "${BRIDGE_TASK_TOKEN:-}"},  # literal: Claude expands it per process
+    }
+    assert token() not in " ".join(adds[0])
     remove_i = fake.calls.index([claude, "mcp", "remove", "--scope", "user", "bridge"])
     assert remove_i < fake.calls.index(adds[0])
 
@@ -202,13 +202,11 @@ def test_cursor_mcp_merge_preserves_and_backs_up(fake):
     assert data["someKey"] == {"keep": True}
     assert data["mcpServers"]["other"] == {"command": "npx", "args": ["x"]}
     assert data["mcpServers"]["bridge"] == {
-        "url": "http://127.0.0.1:7878/mcp",
-        "headers": {
-            "Authorization": f"Bearer {token()}",
-            "X-Bridge-Task": "${env:BRIDGE_TASK_TOKEN}",
-        },
+        "command": BRIDGE_EXE,
+        "args": ["mcp"],
+        "env": {"BRIDGE_TASK_TOKEN": "${env:BRIDGE_TASK_TOKEN}"},
     }
-    assert "type" not in data["mcpServers"]["bridge"]
+    assert token() not in (cursor / "mcp.json").read_text()
     backups = list(cursor.glob("mcp.json.bak-*"))
     assert len(backups) == 1
     assert json.loads(backups[0].read_text()) == original
@@ -325,9 +323,6 @@ def test_purge_refuses_unsafe_bridge_home(fake, monkeypatch, tmp_path, target):
 
 # --- Pi ----------------------------------------------------------------------------------------
 
-PI_ENTRY_URL = "http://127.0.0.1:7878/mcp"
-
-
 @pytest.fixture
 def pi(fake) -> FakeSystem:
     fake.which.update({"pi": "/fake/pi-bin/pi", "node": "/fake/node-bin/node"})
@@ -345,15 +340,9 @@ def test_pi_mcp_created_private_without_task_header(pi):
     assert install.setup() == 0
     f = home() / ".pi/agent/mcp.json"
     assert json.loads(f.read_text()) == {
-        "mcpServers": {
-            "bridge": {
-                "url": PI_ENTRY_URL,
-                "exposure": "direct",
-                "headers": {"Authorization": f"Bearer {token()}"},
-            }
-        }
+        "mcpServers": {"bridge": {"command": BRIDGE_EXE, "args": ["mcp"], "exposure": "direct"}}
     }
-    assert stat.S_IMODE(f.stat().st_mode) == 0o600  # it holds the token
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600  # new file: private, like other servers' secrets
     assert list(f.parent.glob("mcp.json.bak-*")) == []
 
 
@@ -368,7 +357,7 @@ def test_pi_mcp_merge_preserves_and_backs_up(pi):
     assert data["settings"] == {"x": 1}
     assert data["mcpServers"]["gh"] == {"command": "gh-mcp"}
     assert data["mcpServers"]["bridge"]["exposure"] == "direct"
-    assert "X-Bridge-Task" not in data["mcpServers"]["bridge"]["headers"]
+    assert "env" not in data["mcpServers"]["bridge"]  # Pi refuses unset variables
     assert stat.S_IMODE((agent / "mcp.json").stat().st_mode) == 0o640  # the user's mode is kept
     backups = list(agent.glob("mcp.json.bak-*"))
     assert len(backups) == 1 and json.loads(backups[0].read_text()) == original
@@ -434,3 +423,53 @@ def test_uninstall_removes_pi_entry_and_skills_only(pi):
 def test_uninstall_without_pi_leaves_no_pi_folder(fake):
     assert install.uninstall() == 0
     assert not (home() / ".pi").exists()
+
+
+# --- token kept out of harness configs, rotation -----------------------------------------------
+
+
+def test_setup_migrates_old_entries_and_rotates_exposed_token(fake, capsys):
+    b = home() / ".bridge"
+    b.mkdir()
+    (b / "token").write_text("old-exposed-token\n")
+    (home() / ".cursor").mkdir()
+    old = {"mcpServers": {"bridge": {"url": "http://127.0.0.1:7878/mcp",
+                                     "headers": {"Authorization": "Bearer old-exposed-token"}}}}  # fmt: skip
+    (home() / ".cursor/mcp.json").write_text(json.dumps(old))
+    assert install.setup() == 0
+    new = token()
+    assert new != "old-exposed-token" and len(new) >= 32
+    assert stat.S_IMODE((b / "token").stat().st_mode) == 0o600
+    assert "old-exposed-token" not in (home() / ".cursor/mcp.json").read_text()
+    out = capsys.readouterr().out
+    assert "rotated the Bridge token" in out and str(home() / ".cursor/mcp.json") in out
+    assert new not in out and "old-exposed-token" not in out
+    assert doctor.token_exposures(new) == []
+
+
+def test_clean_rerun_keeps_the_token(fake, capsys):
+    install.setup()
+    first = token()
+    capsys.readouterr()
+    install.setup()
+    assert token() == first
+    assert "rotated" not in capsys.readouterr().out
+
+
+def test_rotate_token_flag(fake, capsys):
+    install.setup()
+    first = token()
+    assert install.setup(rotate=True) == 0
+    assert token() != first
+    assert "rotated the Bridge token" in capsys.readouterr().out
+    assert not list((home() / ".bridge").glob(".token.tmp-*"))
+
+
+def test_no_config_holds_the_token_after_setup(fake):
+    (home() / ".cursor").mkdir()
+    fake.which.update({"pi": "/fake/pi-bin/pi", "node": "/fake/node-bin/node"})
+    install.setup()
+    for f in (home() / ".cursor/mcp.json", home() / ".pi/agent/mcp.json"):
+        assert token() not in f.read_text()
+    claude_add = fake.calls_starting("/fake/claude-bin/claude", "mcp", "add-json")[0]
+    assert token() not in " ".join(claude_add)

@@ -33,7 +33,7 @@ What a worker **can't** write: its own sandbox profile, its Claude Code settings
 Bridge relies on this wrapper rather than the CLIs' own sandbox options: in testing, a CLI's built-in sandbox flag didn't stop a headless session from writing outside its workspace, and Claude Code's built-in sandbox setting covers only its Bash tool.
 
 !!! note "What the boundary doesn't cover"
-    - **Reads are open.** A worker can read any file your user can, including secrets in your home folder and the MCP configs that hold the Bridge token.
+    - **Reads are open, except Bridge's own secrets.** A worker can read any file your user can, including secrets in your home folder and your MCP configs. It can't read the Bridge token (`~/.bridge/token`) or Bridge's task database, which holds every task's worker token. No harness config holds the Bridge token (see [the MCP entries](installation.md#how-the-mcp-entries-keep-the-token-safe)), so a worker only ever has its own task's token.
     - **Network is open.** A worker can call any service your machine can reach. That includes `git push`: the sandbox doesn't stop it, only the prod protection below does.
     - **MCP tools act with your credentials.** A worker keeps your MCP servers and their logins, and what those servers do happens outside your machine, beyond any local sandbox. That's what the default protection below is for.
     - **Keychain is writable**, so token refresh works. A worker can change keychain items, though it can't read secrets it couldn't already read.
@@ -104,4 +104,4 @@ Pi workers use your Pi login and default model (or `pi_model`, or the task's `mo
 
 ## The server
 
-The Bridge server binds to loopback only: `bridge serve` refuses to start if `host` in `~/.bridge/config.toml` is anything other than `127.0.0.1`, `::1` or `localhost`. It requires the bearer token from `~/.bridge/token` on every request. A missing or wrong token gets a `401` with a JSON body saying to re-run `bridge setup`; Bridge doesn't use OAuth, so it sends no `WWW-Authenticate` challenge that could send a client looking for a login page. The server also checks the `Origin` header, so a web page in your browser can't drive it.
+The Bridge server binds to loopback only: `bridge serve` refuses to start if `host` in `~/.bridge/config.toml` is anything other than `127.0.0.1`, `::1` or `localhost`. Every request needs either the bearer token from `~/.bridge/token` (your sessions, through `bridge mcp`, and the dashboards) or a running task's worker token (that worker, with worker rights only). Anything else gets a `401` with a JSON body saying to re-run `bridge setup`; Bridge doesn't use OAuth, so it sends no `WWW-Authenticate` challenge that could send a client looking for a login page. The server also checks the `Origin` header, so a web page in your browser can't drive it.

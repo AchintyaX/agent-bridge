@@ -22,51 +22,53 @@ That's all. `bridge setup` needs no input and is safe to re-run. A re-run restar
 |---|---|
 | 1. Home folder | Creates `~/.bridge/` with `config.toml` (port 7878, a 30-minute task time limit, optional default models), a random `token`, and `tasks/` and `worktrees/` folders |
 | 2. Background server | Writes a launchd agent under `~/Library/LaunchAgents/` (starts at login, restarts on crash) and starts it, or restarts it if the agent changed. The server binds to loopback only and refuses any other `host` |
-| 3. Claude Code | Adds a user-scope MCP server named `bridge` (`claude mcp add --scope user --transport http bridge http://127.0.0.1:7878/mcp …`) with two headers, below |
-| 4. Cursor | Merges a `bridge` entry into `~/.cursor/mcp.json` with the same headers. It backs the file up first and leaves your other entries alone |
-| 5. Pi | Only if Pi is installed (`pi` on your `PATH` or a `~/.pi/agent` folder): merges a `bridge` entry into `~/.pi/agent/mcp.json` the same way, with the `Authorization` header only (below) |
-| 6. Skills | Copies the [skill bundle](skills.md) to `~/.claude/skills/`, which Claude Code and Cursor read, and to `~/.pi/agent/skills/` when Pi is installed |
-| 7. Check | Runs `bridge doctor` |
+| 3. Claude Code | Adds a user-scope MCP server named `bridge` that runs `bridge mcp` (`claude mcp add-json --scope user bridge …`), below |
+| 4. Cursor | Merges the same kind of `bridge` entry into `~/.cursor/mcp.json`. It backs the file up first and leaves your other entries alone |
+| 5. Pi | Only if Pi is installed (`pi` on your `PATH` or a `~/.pi/agent` folder): merges a `bridge` entry into `~/.pi/agent/mcp.json` the same way |
+| 6. Token | Replaces the token if an older setup had written it into one of those files (or when you pass `--rotate-token`) |
+| 7. Skills | Copies the [skill bundle](skills.md) to `~/.claude/skills/`, which Claude Code and Cursor read, and to `~/.pi/agent/skills/` when Pi is installed |
+| 8. Check | Runs `bridge doctor` |
 
-The two headers:
+### How the MCP entries keep the token safe
 
-- `Authorization: Bearer <token>` proves the caller is on this machine and was set up by `bridge setup`.
-- `X-Bridge-Task` is empty for you. For a worker it carries that task's `BRIDGE_TASK_TOKEN`, which is how Bridge refuses delegation from workers.
+Every `bridge` entry starts `bridge mcp`, a small relay that each harness talks to over stdio. The relay reads the token from `~/.bridge/token` for each request and passes the request on to the server. So **no harness config file holds the token**.
+
+That matters because a worker is itself a Claude Code, Cursor or Pi session: it reads your harness configs to start. The worker sandbox stops it from reading `~/.bridge/token`, so a relay running inside a worker has no token. It sends only that task's own `BRIDGE_TASK_TOKEN`, which lets the worker report issues and read its own task, nothing else. In particular, a worker can't start or cancel tasks.
 
 ??? info "Cursor `mcp.json` entry"
-    Bridge writes the entry with `url` only, no `type`:
-
     ```json
     {
       "mcpServers": {
         "bridge": {
-          "url": "http://127.0.0.1:7878/mcp",
-          "headers": {
-            "Authorization": "Bearer <token>",
-            "X-Bridge-Task": "${env:BRIDGE_TASK_TOKEN}"
-          }
+          "command": "/Users/you/.local/bin/bridge",
+          "args": ["mcp"],
+          "env": { "BRIDGE_TASK_TOKEN": "${env:BRIDGE_TASK_TOKEN}" }
         }
       }
     }
     ```
 
-    Some Cursor CLI versions silently drop the whole file when an entry uses `"type": "streamable-http"`, so avoid that if you edit it by hand.
+    In your own sessions `BRIDGE_TASK_TOKEN` isn't set, and the relay ignores the unexpanded value. Claude Code's entry is the same, with `${BRIDGE_TASK_TOKEN:-}`.
 
 ??? info "Pi `mcp.json` entry"
     ```json
     {
       "mcpServers": {
         "bridge": {
-          "url": "http://127.0.0.1:7878/mcp",
-          "exposure": "direct",
-          "headers": { "Authorization": "Bearer <token>" }
+          "command": "/Users/you/.local/bin/bridge",
+          "args": ["mcp"],
+          "exposure": "direct"
         }
       }
     }
     ```
 
     - `"exposure": "direct"` lists Bridge's tools to the model. Pi's default exposure hides them behind code execution.
-    - There's no `X-Bridge-Task` header: Pi refuses to connect when a header names an environment variable that isn't set, as it isn't in your own sessions. Pi workers get their own Bridge-written `mcp.json` that does carry it.
+    - There's no `BRIDGE_TASK_TOKEN`: Pi refuses to start a server whose config names an environment variable that isn't set, as it isn't in your own sessions. Pi workers get their own Bridge-written `mcp.json` that passes it.
+
+### Replacing the token
+
+`bridge setup --rotate-token` writes a new random token. The running server and every `bridge mcp` relay pick it up on their next request, so nothing needs restarting and running tasks carry on.
 
 ## Environment variables
 

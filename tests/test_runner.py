@@ -780,7 +780,11 @@ async def test_pi_task_runtime_folders_and_protected_files(env):
         for kw in env.profiles
     )
     assert [d for d, _ in env.hc["pi_dirs"]] == [run / "pi-agent"] * 2  # before the launch and before verify
-    assert env.hc["pi_dirs"][0][1] is None  # no Bridge token in this test home: no Bridge MCP entry
+    entry = env.hc["pi_dirs"][0][1]  # the `bridge mcp` relay: the worker gets no bearer token
+    assert entry["args"] == ["mcp"] and entry["env"] == {"BRIDGE_TASK_TOKEN": "${BRIDGE_TASK_TOKEN}"}
+    assert "headers" not in entry and "url" not in entry
+    # Every launch's sandbox denies reading the bearer token and the task database.
+    assert all(kw["unreadable_files"] == paths.secret_files() for kw in env.profiles)
     assert not (run / "pi-policy.json").exists()  # protection off: no guard, no policy
 
 

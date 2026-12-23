@@ -20,7 +20,7 @@ flowchart TB
         direction TB
         subgraph front[" "]
             direction LR
-            AUTH["/mcp<br>Origin + bearer token"]
+            AUTH["/mcp<br>Origin + token"]
             DASH["/api · /ui<br>dashboard guard · SSE"]
         end
         SVC["TaskService<br>the one core API"]
@@ -267,7 +267,7 @@ Bridge assumes every part can fail: the worker, the caller's connection, the ser
 | The Bridge server stops | On shutdown, pending `wait_task` calls return the current state, running tasks are marked `failed` / `crashed`, and their workers are killed. With `bridge setup`, launchd restarts the server (`KeepAlive`). |
 | The server dies without shutting down cleanly | On start, Bridge finds tasks still marked active. It stops a leftover worker only if the stored pid is really that task's worker, then marks the task `failed` / `crashed`. No task stays "running" forever. |
 | An unexpected bug in Bridge itself | `_run` catches everything: the worker is killed and the task ends as `failed` / `crashed` with the error, never left hanging. |
-| A worker tries to escape its task | `sandbox-exec` denies writes outside its worktree and docs folder, and git writes outside its own branch. Prod protection denies risky commands and MCP tools. Its token lets it read its own task and report issues, nothing else. The Pi guard fails closed: a Pi worker never runs without it. |
+| A worker tries to escape its task | `sandbox-exec` denies writes outside its worktree and docs folder, and git writes outside its own branch. Prod protection denies risky commands and MCP tools. It can't read the Bridge token or the task database, so it only holds its own task's token, which lets it read its own task and report issues, nothing else. The Pi guard fails closed: a Pi worker never runs without it. |
 
 What makes this work:
 
@@ -279,7 +279,7 @@ What makes this work:
 
 ## Limits, honestly
 
-- **One machine, one process.** Bridge is a local tool for one person. It has no clustering, no remote workers and no queue across machines, by design: the bearer token is the only auth, so the server refuses to bind anywhere but loopback.
+- **One machine, one process.** Bridge is a local tool for one person. It has no clustering, no remote workers and no queue across machines, by design: the server refuses to bind anywhere but loopback.
 - **macOS only.** The write boundary is `sandbox-exec`.
 - **A Bridge restart fails running tasks.** It doesn't resume them. Resubmitting is cheap, since the worktree and branch are kept, but the work in flight stops.
 - **Parallelism is bounded by your plans.** Many workers at once use up CLI usage limits fast.

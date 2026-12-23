@@ -1,10 +1,14 @@
 """MCP over Streamable HTTP on 127.0.0.1, plus the dashboards' HTTP API and web GUI (bridge.api).
 
-Auth on /mcp: `Authorization: Bearer <~/.bridge/token>` required on every request; `Origin` checked
-(DNS rebinding). A bad token gets a JSON 401 without an OAuth-style `WWW-Authenticate` header.
+Auth on /mcp: `Origin` checked (DNS rebinding), then either `Authorization: Bearer
+<~/.bridge/token>` (a person's session) or a valid worker token alone in `X-Bridge-Task` (a
+worker's session); anything else gets a JSON 401 without an OAuth-style `WWW-Authenticate` header.
+Harnesses reach /mcp through `bridge mcp` (bridge.mcp_relay), which reads the bearer token per
+request; workers can't read it (sandbox), so they only ever hold their own task's token.
 /api/* and /ui/* have their own guard (bridge.api.DashboardGuard).
 `X-Bridge-Task: <worker token>` identifies a worker (M6): workers may call report_issue and read
-their own task (get_task, wait_task, read_task_docs); everything else is refused.
+their own task (get_task, wait_task, read_task_docs); everything else is refused, even when the
+request also carries the bearer token.
 Tools: submit_task, wait_task (timeout capped at 50 s), get_task, list_tasks, cancel_task,
 read_task_docs, report_issue (workers only). needs_user results open with needs_user_sentence().
 The server binds to loopback only (serve() refuses any other host).
@@ -20,6 +24,7 @@ import hmac
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import FrameType
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -49,7 +54,8 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 UNAUTHORIZED_BODY = {
     "error": "invalid Bridge token — re-run `bridge setup`",
     "detail": "Bridge expects `Authorization: Bearer <token>` with the token in ~/.bridge/token. "
-    "`bridge setup` writes it into the Claude Code, Cursor and Pi MCP entries. Bridge does not use OAuth.",
+    "`bridge setup` points the Claude Code, Cursor and Pi MCP entries at `bridge mcp`, which sends it. "
+    "Bridge does not use OAuth.",
 }
 
 INSTRUCTIONS = (
@@ -148,15 +154,60 @@ def _bearer_ok(header: str | None, token: str) -> bool:
     return hmac.compare_digest(value.strip().encode(), token.encode())
 
 
-class AuthMiddleware:
-    """Origin check (403) then bearer token check (401) on /mcp. Never accepts a session cookie.
-    /health is open; /api/* and /ui/* go through bridge.api.DashboardGuard instead."""
+class TokenSource:
+    """The bearer token. With a path, the file is re-read whenever it changes, so `bridge setup
+    --rotate-token` takes effect without restarting the server (and the tasks it runs). If the
+    file goes missing, empty or unreadable, the last good token stays in force."""
 
-    def __init__(self, app: ASGIApp, *, token: str) -> None:
+    def __init__(self, token: str, path: Path | None = None) -> None:
         if not token:
             raise ValueError("token must not be empty")
+        self._token = token
+        self._path = path
+        self._stamp: tuple[int, int] | None = self._stat()
+
+    def _stat(self) -> tuple[int, int] | None:
+        if self._path is None:
+            return None
+        try:
+            st = self._path.stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def __call__(self) -> str:
+        if self._path is not None:
+            stamp = self._stat()
+            if stamp is not None and stamp != self._stamp:
+                self._stamp = stamp
+                try:
+                    fresh = self._path.read_text().strip()
+                except OSError:
+                    fresh = ""
+                if fresh:
+                    self._token = fresh
+        return self._token
+
+
+def as_token_source(token: str | TokenSource) -> TokenSource:
+    return token if isinstance(token, TokenSource) else TokenSource(token)
+
+
+class AuthMiddleware:
+    """Origin check (403), then auth (401) on /mcp: the bearer token, or a valid worker token on
+    its own (`is_worker`). Never accepts a session cookie. /health is open; /api/* and /ui/* go
+    through bridge.api.DashboardGuard instead."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        token: str | TokenSource,
+        is_worker: Callable[[str], bool] = lambda _t: False,
+    ) -> None:
         self.app = app
-        self.token = token
+        self.token = as_token_source(token)
+        self.is_worker = is_worker
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not scope["path"].startswith(PROTECTED_PREFIXES):
@@ -167,7 +218,10 @@ class AuthMiddleware:
         if origin is not None and not _is_local_origin(origin):
             await JSONResponse({"error": "origin not allowed"}, status_code=403)(scope, receive, send)
             return
-        if not _bearer_ok(request.headers.get("authorization"), self.token):
+        worker = worker_token_from_headers(request.headers)
+        if not _bearer_ok(request.headers.get("authorization"), self.token()) and not (
+            worker is not None and self.is_worker(worker)
+        ):
             # No WWW-Authenticate header: some MCP clients treat `Bearer` there as a cue to start
             # OAuth discovery, which Bridge doesn't support. The body says what to do instead.
             await JSONResponse(UNAUTHORIZED_BODY, status_code=401)(scope, receive, send)
@@ -452,13 +506,16 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
 # ---------------------------------------------------------------- app + serve
 
 
-def build_app(service: TaskService, *, token: str, host: str = "127.0.0.1", port: int = 7878):
+def build_app(
+    service: TaskService, *, token: str | TokenSource, host: str = "127.0.0.1", port: int = 7878
+):
     """Return the ASGI app: MCP at /mcp, health at /health, the dashboard API at /api/*, the web
     GUI at /ui/*. host/port build the links Bridge hands out (submit_task's dashboard_url, the
     browser sign-in link) and name the session cookie. `app.state.dashboard.stop()` ends open SSE
     streams and makes pending wait_task calls return now (serve() calls it on the exit signal)."""
     from bridge import api  # imports this module's helpers, so not at the top
 
+    token = as_token_source(token)
     dashboard = api.Dashboard(service, token=token, host=host, port=port)
     mcp = _build_mcp(service, dashboard.base_url)
     # The SDK adds its own Host/Origin (DNS rebinding) check for a 127.0.0.1 host.
@@ -484,7 +541,7 @@ def build_app(service: TaskService, *, token: str, host: str = "127.0.0.1", port
     ]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.dashboard = dashboard
-    app.add_middleware(AuthMiddleware, token=token)
+    app.add_middleware(AuthMiddleware, token=token, is_worker=service.is_worker_token)
     app.add_middleware(api.DashboardGuard, dashboard=dashboard)
     return app
 
@@ -510,7 +567,7 @@ def serve(config: Config) -> None:
     if not token:
         raise SystemExit(f"No Bridge token found at {token_path}. Run `bridge setup` first.")
     service = TaskService(TaskStore(paths.db_file()), config)
-    app = build_app(service, token=token, host=config.host, port=config.port)
+    app = build_app(service, token=TokenSource(token, token_path), host=config.host, port=config.port)
     uv_config = uvicorn.Config(
         app,
         host=config.host,

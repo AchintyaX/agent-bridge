@@ -234,7 +234,7 @@ def test_pi_agent_dir_from_user_config(tmp_path):
     agent = _fake_pi(tmp_path)
     before = _snapshot(agent)
     dest = tmp_path / "run" / "pi-agent"
-    entry = hc.pi_bridge_mcp_entry("http://127.0.0.1:7878/mcp", "tok")
+    entry = hc.pi_bridge_mcp_entry("/tools/bin/bridge")
     hc.build_pi_agent_dir(dest, bridge_mcp=entry, user_pi_dir=agent)
 
     for name in ("auth.json", "skills", "bin"):
@@ -251,10 +251,11 @@ def test_pi_agent_dir_from_user_config(tmp_path):
     }  # fmt: skip
     mcp = json.loads((dest / "mcp.json").read_text())
     assert mcp["mcpServers"]["docs"] == {"url": "https://example.com/mcp"}
-    assert mcp["mcpServers"]["bridge"] == {
-        "url": "http://127.0.0.1:7878/mcp",
+    assert mcp["mcpServers"]["bridge"] == {  # the relay: no bearer token anywhere in the file
+        "command": "/tools/bin/bridge",
+        "args": ["mcp"],
+        "env": {"BRIDGE_TASK_TOKEN": "${BRIDGE_TASK_TOKEN}"},
         "exposure": "direct",
-        "headers": {"Authorization": "Bearer tok", "X-Bridge-Task": "${BRIDGE_TASK_TOKEN}"},
     }
     assert (dest / "mcp.json").stat().st_mode & 0o777 == 0o600
     assert _snapshot(agent) == before  # the user's files are untouched

@@ -344,3 +344,106 @@ async def test_worker_reads_only_its_own_task(base_url: str, service: FakeServic
         assert {t["id"] for t in listed["tasks"]} == {"t-1", "t-2"}
         assert not (await c.call_tool("cancel_task", {"task_id": "t-2"})).is_error
     assert service.tasks["t-2"].state == TaskState.CANCELLED
+
+
+# ---------------------------------------------------------------- worker-only auth, token rotation
+
+
+@asynccontextmanager
+async def raw_client(base_url: str, mode: str, headers: dict[str, str]) -> AsyncIterator[Client]:
+    async with httpx2.AsyncClient(headers=headers, timeout=httpx2.Timeout(30, read=90)) as http:
+        transport = streamable_http_client(f"{base_url}/mcp", http_client=http)
+        async with Client(transport, mode=mode) as client:  # type: ignore[arg-type]
+            yield client
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_worker_token_alone_gets_worker_scope(base_url: str, service: FakeService, mode: str) -> None:
+    """Workers can't read the bearer token: their own task token is enough to connect, and gives
+    only the worker's rights."""
+    service.add(Task(id="t-1", spec=_spec(), state=TaskState.RUNNING, worker_token=WORKER))
+    service.add(Task(id="t-2", spec=_spec(), state=TaskState.RUNNING, worker_token="tok-other-worker"))
+    async with raw_client(base_url, mode, {"X-Bridge-Task": WORKER}) as c:
+        assert not (await c.call_tool("get_task", {"task_id": "t-1"})).is_error
+        ok = await c.call_tool("report_issue", {"kind": "access", "message": "m", "blocking": False})
+        assert not ok.is_error
+        assert "not yours" in _text(await c.call_tool("get_task", {"task_id": "t-2"}))
+        for tool, args in [("list_tasks", {}), ("cancel_task", {"task_id": "t-2"})]:
+            assert "refused for workers" in _text(await c.call_tool(tool, args)), tool
+        await c.call_tool(
+            "submit_task",
+            {"harness": "cursor", "description": "d", "success_criteria": ["c"], "verification": ["true"],
+             "repo_path": "/tmp/repo"},
+        )
+        # Forwarded as a worker's call, which the runner refuses (FakeService only records it).
+        assert service.submits[-1][1] == WORKER
+    assert service.reports and service.reports[0]["token"] == WORKER
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"X-Bridge-Task": "tok-not-a-task"},  # unknown worker token
+        {"X-Bridge-Task": "${BRIDGE_TASK_TOKEN}"},  # unexpanded template: a person without a token
+        {"X-Bridge-Task": ""},
+        {"Authorization": "Bearer wrong", "X-Bridge-Task": "nope"},
+    ],
+)
+async def test_no_bearer_and_no_valid_worker_token_is_401(base_url: str, headers: dict[str, str]) -> None:
+    async with httpx2.AsyncClient() as http:
+        r = await http.post(f"{base_url}/mcp", json={}, headers=headers)
+    assert r.status_code == 401
+
+
+async def test_stale_bearer_with_valid_worker_token_is_a_worker(base_url: str, service: FakeService) -> None:
+    """A worker started before a token rotation still sends the old bearer token: its own task
+    token keeps it working, as a worker."""
+    service.add(Task(id="t-1", spec=_spec(), state=TaskState.RUNNING, worker_token=WORKER))
+    headers = {"Authorization": "Bearer old-rotated-token", "X-Bridge-Task": WORKER}
+    async with raw_client(base_url, "auto", headers) as c:
+        assert not (await c.call_tool("get_task", {"task_id": "t-1"})).is_error
+        assert "refused for workers" in _text(await c.call_tool("list_tasks", {}))
+
+
+def test_token_source_rereads_a_changed_file(tmp_path) -> None:
+    f = tmp_path / "token"
+    f.write_text("first\n")
+    src = server_mod.TokenSource("first", f)
+    assert src() == "first"
+    f.write_text("second-token\n")
+    assert src() == "second-token"
+    f.write_text("")  # emptied by mistake: keep the last good token
+    assert src() == "second-token"
+    f.unlink()
+    assert src() == "second-token"
+    assert server_mod.TokenSource("fixed")() == "fixed"
+    with pytest.raises(ValueError):
+        server_mod.TokenSource("")
+
+
+async def test_rotated_token_takes_effect_without_restart(tmp_path, service: FakeService) -> None:
+    f = tmp_path / "token"
+    f.write_text("before\n")
+    port = _free_port()
+    app = build_app(service, token=server_mod.TokenSource("before", f))
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    task = asyncio.create_task(srv.serve())
+    for _ in range(200):
+        if srv.started:
+            break
+        await asyncio.sleep(0.02)
+    try:
+        base = f"http://127.0.0.1:{port}"
+        async with httpx2.AsyncClient() as http:
+            async def status(tok: str) -> tuple[int, int]:
+                mcp = await http.post(f"{base}/mcp", json={}, headers={"Authorization": f"Bearer {tok}"})
+                api = await http.get(f"{base}/api/tasks", headers={"Authorization": f"Bearer {tok}"})
+                return mcp.status_code, api.status_code
+
+            assert 401 not in await status("before")
+            f.write_text("after-rotation\n")
+            assert await status("before") == (401, 401)
+            assert 401 not in await status("after-rotation")
+    finally:
+        srv.should_exit = True
+        await asyncio.wait_for(task, 10)

@@ -12,6 +12,8 @@ import pytest
 import bridge
 from bridge import config, doctor
 
+RELAY_ENTRY = {"command": "/x/bridge", "args": ["mcp"], "env": {"BRIDGE_TASK_TOKEN": "${env:BRIDGE_TASK_TOKEN}"}}
+
 
 class Fake:
     def __init__(self) -> None:
@@ -32,6 +34,8 @@ class Fake:
         self.calls: list[list[str]] = []
         self.timeouts: list[float] = []
         self.http_status: int | Exception = 200
+        self.api_status: int | None = None  # /api/* answer, when it differs from /health's
+        self.urls: list[tuple[str, dict[str, str]]] = []
 
     def run(self, argv: list[str], timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(argv))
@@ -41,6 +45,9 @@ class Fake:
 
     def http(self, url: str, headers: dict[str, str], timeout: float = 3.0) -> int:
         self.last_url, self.last_headers = url, headers
+        self.urls.append((url, headers))
+        if "/api/" in url and self.api_status is not None:
+            return self.api_status
         if isinstance(self.http_status, Exception):
             raise self.http_status
         return self.http_status
@@ -66,7 +73,7 @@ def fake(tmp_path, monkeypatch) -> Fake:
     (home / ".bridge/token").write_text("tok\n")
     (home / ".cursor").mkdir()
     (home / ".cursor/mcp.json").write_text(
-        json.dumps({"mcpServers": {"bridge": {"url": "http://127.0.0.1:7878/mcp"}}})
+        json.dumps({"mcpServers": {"bridge": RELAY_ENTRY}})
     )
     src = tmp_path / "pkg-skills/bridge-delegate"
     src.mkdir(parents=True)
@@ -91,8 +98,11 @@ def test_all_green(fake, capsys):
     c = by_name(checks)
     assert "2.1.0 (Claude Code)" in c["Claude Code CLI"].detail
     assert "2026.01.01" in c["Cursor Agent CLI"].detail
-    assert fake.last_url == "http://127.0.0.1:7878/health"
-    assert fake.last_headers == {"Authorization": "Bearer tok"}
+    assert fake.urls[:2] == [
+        ("http://127.0.0.1:7878/health", {}),  # open: is anything there?
+        ("http://127.0.0.1:7878/api/tasks?scope=active", {"Authorization": "Bearer tok"}),  # token accepted?
+    ]
+    assert c["Token"].ok
     assert all(t <= 30 for t in fake.timeouts)
     assert doctor.main() == 0
     assert "❌" not in capsys.readouterr().out
@@ -147,9 +157,34 @@ def test_server_down(fake):
 
 
 def test_server_rejects_token(fake):
-    fake.http_status = 401
+    fake.api_status = 401  # alive, but started with another token (e.g. before a rotation)
     c = by_name(doctor.run_checks())["Server"]
-    assert not c.ok and "401" in c.detail
+    assert not c.ok and "401" in c.detail and "older token" in c.detail
+    assert "launchctl kickstart -k" in c.fix and "fails running tasks" in c.fix
+
+
+def test_server_health_error(fake):
+    fake.http_status = 500
+    c = by_name(doctor.run_checks())["Server"]
+    assert not c.ok and "HTTP 500" in c.detail
+
+
+@pytest.mark.parametrize("where", [".claude.json", ".cursor/mcp.json"])
+def test_token_in_a_harness_config_fails(fake, where):
+    f = Path.home() / where
+    f.write_text(json.dumps({"mcpServers": {"bridge": {"headers": {"Authorization": "Bearer tok"}}}}))
+    c = by_name(doctor.run_checks())["Token"]
+    assert not c.ok and not c.warning and str(f) in c.detail and "rotates the token" in c.fix
+    assert "tok\n" not in c.detail
+
+
+def test_claude_entry_older_http_type_fails(fake):
+    out = "bridge:\n  Scope: User config\n  Type: http\n  URL: http://127.0.0.1:7878/mcp\n"
+    fake.results[("/x/claude", "mcp", "get", "bridge")] = (0, out)
+    c = by_name(doctor.run_checks())["Claude MCP entry"]
+    assert not c.ok and "older http entry" in c.detail and c.fix == "bridge setup"
+    fake.results[("/x/claude", "mcp", "get", "bridge")] = (0, "bridge:\n  Type: stdio\n  Command: /x/bridge\n")
+    assert by_name(doctor.run_checks())["Claude MCP entry"].ok
 
 
 def test_claude_mcp_entry_missing(fake):
@@ -163,7 +198,11 @@ def test_cursor_entry_missing_or_wrong(fake):
     f.write_text(json.dumps({"mcpServers": {}}))
     assert not by_name(doctor.run_checks())["Cursor MCP entry"].ok
     f.write_text(json.dumps({"mcpServers": {"bridge": {"url": "http://127.0.0.1:1/mcp"}}}))
-    assert not by_name(doctor.run_checks())["Cursor MCP entry"].ok
+    c = by_name(doctor.run_checks())["Cursor MCP entry"]
+    assert not c.ok and "older URL entry" in c.detail
+    f.write_text(json.dumps({"mcpServers": {"bridge": {"command": "/x/other", "args": []}}}))
+    c = by_name(doctor.run_checks())["Cursor MCP entry"]
+    assert not c.ok and "expected `bridge mcp`" in c.detail
     f.write_text("garbage")
     assert not by_name(doctor.run_checks())["Cursor MCP entry"].ok
 
@@ -241,7 +280,7 @@ def pi(fake, monkeypatch) -> Fake:
     (agent / "skills/bridge-delegate").mkdir(parents=True)
     (agent / "skills/bridge-delegate/.bridge-version").write_text(bridge.__version__ + "\n")
     (agent / "settings.json").write_text(json.dumps({"defaultProvider": "openrouter", "defaultModel": "m"}))
-    entry = {"url": PI_URL, "exposure": "direct", "headers": {"Authorization": "Bearer tok"}}
+    entry = {"command": "/x/bridge", "args": ["mcp"], "exposure": "direct"}
     (agent / "mcp.json").write_text(json.dumps({"mcpServers": {"bridge": entry}}))
     return fake
 
@@ -329,9 +368,12 @@ def test_pi_without_default_model(pi):
     ("entry", "why"),
     [
         (None, "no `bridge` server"),
-        ({"url": "http://127.0.0.1:1/mcp", "exposure": "direct"}, "points at"),
-        ({"url": PI_URL}, "exposure: direct"),
-        ({"url": PI_URL, "exposure": "direct", "headers": {"X-Bridge-Task": "${BRIDGE_TASK_TOKEN}"}}, "X-Bridge-Task"),
+        ({"url": PI_URL, "exposure": "direct"}, "older URL entry"),
+        ({"command": "/x/bridge", "args": ["mcp"]}, "exposure: direct"),
+        (
+            {"command": "/x/bridge", "args": ["mcp"], "exposure": "direct", "env": {"BRIDGE_TASK_TOKEN": "${X}"}},
+            "BRIDGE_TASK_TOKEN",
+        ),
     ],
 )
 def test_pi_mcp_entry_problems(pi, entry, why):

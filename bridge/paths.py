@@ -25,6 +25,13 @@ def db_file() -> Path:
     return bridge_home() / "bridge.db"
 
 
+def secret_files() -> list[Path]:
+    """Files no worker may read: the bearer token, and the task database (with SQLite's side
+    files), which holds every task's worker token. The worker sandbox denies them."""
+    db = db_file()
+    return [token_file(), db, *(db.with_name(db.name + s) for s in ("-wal", "-shm", "-journal"))]
+
+
 def tasks_dir() -> Path:
     return bridge_home() / "tasks"
 

@@ -25,8 +25,9 @@ def recorded(monkeypatch):
 @pytest.mark.parametrize(
     ("argv", "expected"),
     [
-        (["setup"], ("setup", {"start_service": True})),
-        (["setup", "--no-start"], ("setup", {"start_service": False})),
+        (["setup"], ("setup", {"start_service": True, "rotate": False})),
+        (["setup", "--no-start"], ("setup", {"start_service": False, "rotate": False})),
+        (["setup", "--rotate-token"], ("setup", {"start_service": True, "rotate": True})),
         (["uninstall"], ("uninstall", {"purge": False})),
         (["uninstall", "--purge"], ("uninstall", {"purge": True})),
     ],

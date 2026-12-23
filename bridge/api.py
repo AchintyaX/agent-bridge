@@ -52,7 +52,14 @@ from bridge.adapters import get_adapter
 from bridge.docswatch import DOCS_FILES, DocsWatcher
 from bridge.models import DocsEntry, Harness, Task, TaskState, WorkerEvent
 from bridge.runner import needs_user_sentence
-from bridge.server import _bearer_ok, _is_local_origin, _scrub, worker_token_from_headers
+from bridge.server import (
+    TokenSource,
+    _bearer_ok,
+    _is_local_origin,
+    _scrub,
+    as_token_source,
+    worker_token_from_headers,
+)
 
 log = logging.getLogger(__name__)
 
@@ -375,9 +382,11 @@ class Dashboard:
     PING_S: float = 15.0
     POLL_S: float = 1.0  # docs poll for non-terminal tasks while an SSE client is connected
 
-    def __init__(self, service: Any, *, token: str, host: str = "127.0.0.1", port: int = 7878) -> None:
+    def __init__(
+        self, service: Any, *, token: str | TokenSource, host: str = "127.0.0.1", port: int = 7878
+    ) -> None:
         self.service = service
-        self.token = token
+        self._token = as_token_source(token)
         self.base_url = local_base_url(host, port)
         self.cookie_name = session_cookie_name(port)
         self.sessions = Sessions()
@@ -392,6 +401,11 @@ class Dashboard:
         self._poller: asyncio.Task[None] | None = None
         self._rows: dict[str, _Row] | None = None
         self._ready = asyncio.Event()
+
+    @property
+    def token(self) -> str:
+        """The current bearer token (re-read after `bridge setup --rotate-token`)."""
+        return self._token()
 
     # -- lifecycle
 

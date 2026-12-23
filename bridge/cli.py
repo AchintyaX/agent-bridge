@@ -1,4 +1,4 @@
-"""`bridge` command: setup, doctor, uninstall, serve, status, tui, open, version."""
+"""`bridge` command: setup, doctor, uninstall, serve, mcp, status, tui, open, version."""
 
 from __future__ import annotations
 
@@ -23,10 +23,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("setup", help="install the server, MCP entries and skills (safe to re-run)")
     sp.add_argument("--no-start", action="store_true", help="write the launchd agent but don't start it")
+    sp.add_argument("--rotate-token", action="store_true", help="replace the Bridge token with a new one")
     sub.add_parser("doctor", help="check that everything Bridge needs is in place (no model calls)")
     up = sub.add_parser("uninstall", help="remove the launchd agent, MCP entries and skills")
     up.add_argument("--purge", action="store_true", help="also delete the Bridge home folder (~/.bridge)")
     sub.add_parser("serve", help="run the server in the foreground (launchd runs this)")
+    mp = sub.add_parser("mcp", help="MCP over stdio, relayed to the server (harnesses run this)")
+    mp.add_argument("--url", help=argparse.SUPPRESS)  # tests: relay to another server
     st = sub.add_parser("status", help="list tasks")
     st.add_argument("--all", action="store_true", help="include finished tasks")
     tp = sub.add_parser("tui", help="open the terminal dashboard (needs the server running)")
@@ -159,7 +162,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         case "setup":
             from bridge import install
 
-            return install.setup(start_service=not args.no_start)
+            return install.setup(start_service=not args.no_start, rotate=args.rotate_token)
         case "doctor":
             from bridge import doctor
 
@@ -173,6 +176,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             server.serve(config.load_config())
             return 0
+        case "mcp":
+            from bridge import config, doctor, mcp_relay
+
+            return mcp_relay.main(args.url or doctor.mcp_url(config.load_config()))
         case "status":
             return _status(args.all)
         case "tui":

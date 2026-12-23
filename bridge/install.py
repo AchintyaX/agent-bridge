@@ -2,9 +2,14 @@
 
 setup: ~/.bridge (config.toml, token, tasks/, worktrees/, run/) -> launchd agent (restarted only
 when the plist changed or the service isn't loaded, so running tasks survive a re-run) -> Claude MCP
-entry (claude mcp add --scope user ...) -> Cursor ~/.cursor/mcp.json entry (backup, merge, url
-only) -> Pi ~/.pi/agent/mcp.json entry (same, only when Pi is installed) -> skill bundle into
+entry (claude mcp add-json --scope user ...) -> Cursor ~/.cursor/mcp.json entry (backup, merge)
+-> Pi ~/.pi/agent/mcp.json entry (same, only when Pi is installed) -> skill bundle into
 ~/.claude/skills (and ~/.pi/agent/skills) -> doctor. See spec "Installation".
+
+Every MCP entry runs `bridge mcp` (bridge.mcp_relay), which reads the token from ~/.bridge/token
+when it connects: no harness config holds the token, so a worker (which reads those configs but
+not ~/.bridge/token) never gets it. Setup rotates the token when it replaces an older entry that
+held it, or when asked (`--rotate-token`).
 
 All subprocesses go through ``doctor._run`` and executable lookups through ``doctor._which``;
 all home-directory paths derive from ``Path.home()`` / ``paths.bridge_home()``.
@@ -26,9 +31,10 @@ import bridge
 from bridge import config, doctor, paths
 from bridge.doctor import LAUNCHD_LABEL, SKILL_VERSION_FILE
 
-# Literal placeholders: each CLI expands these itself when it connects, per process.
-CLAUDE_TASK_HEADER = "X-Bridge-Task: ${BRIDGE_TASK_TOKEN:-}"
-CURSOR_TASK_HEADER_VALUE = "${env:BRIDGE_TASK_TOKEN}"
+# Literal placeholders: each CLI expands these itself when it starts `bridge mcp`, so a worker's
+# relay gets its task token and a person's relay gets an empty value.
+CLAUDE_TASK_ENV = "${BRIDGE_TASK_TOKEN:-}"
+CURSOR_TASK_ENV = "${env:BRIDGE_TASK_TOKEN}"
 _DEFAULT_PATH = ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 _sleep = time.sleep  # tests replace
@@ -111,27 +117,24 @@ def launchd_plist_dict(cfg: config.Config) -> dict[str, Any]:
     }
 
 
-def claude_mcp_add_argv(claude: str, url: str, token: str) -> list[str]:
-    return [
-        claude, "mcp", "add", "--scope", "user", "--transport", "http", "bridge", url,
-        "-H", f"Authorization: Bearer {token}",
-        "-H", CLAUDE_TASK_HEADER,
-    ]  # fmt: skip
+def claude_entry(exe: str) -> dict[str, Any]:
+    return {"type": "stdio", "command": exe, "args": ["mcp"], "env": {"BRIDGE_TASK_TOKEN": CLAUDE_TASK_ENV}}
 
 
-def cursor_entry(url: str, token: str) -> dict[str, Any]:
-    # No "type" key: Cursor infers Streamable HTTP from "url".
-    return {
-        "url": url,
-        "headers": {"Authorization": f"Bearer {token}", "X-Bridge-Task": CURSOR_TASK_HEADER_VALUE},
-    }
+def claude_mcp_add_argv(claude: str, exe: str) -> list[str]:
+    return [claude, "mcp", "add-json", "--scope", "user", "bridge", json.dumps(claude_entry(exe))]
 
 
-def pi_entry(url: str, token: str) -> dict[str, Any]:
-    """The caller's entry in ~/.pi/agent/mcp.json. No X-Bridge-Task header: Pi refuses to connect
-    when a header names an unset variable; only workers' own mcp.json carries it
+def cursor_entry(exe: str) -> dict[str, Any]:
+    return {"command": exe, "args": ["mcp"], "env": {"BRIDGE_TASK_TOKEN": CURSOR_TASK_ENV}}
+
+
+def pi_entry(exe: str) -> dict[str, Any]:
+    """The caller's entry in ~/.pi/agent/mcp.json. No BRIDGE_TASK_TOKEN: Pi refuses to start a
+    server whose config names an unset variable; only workers' own mcp.json passes it
     (harness_config.pi_bridge_mcp_entry). `direct`, because Pi's default exposure hides tools."""
-    return {"url": url, "exposure": "direct", "headers": {"Authorization": f"Bearer {token}"}}
+    return {"command": exe, "args": ["mcp"], "exposure": "direct"}
+
 
 
 def _load_mcp_json(path: Path) -> dict[str, Any]:
@@ -148,6 +151,34 @@ def _load_mcp_json(path: Path) -> dict[str, Any]:
 
 
 # --- setup steps -------------------------------------------------------------------------------
+
+
+def rotate_token() -> str:
+    """Write a new token to ~/.bridge/token (0600, atomic). The running server re-reads the file
+    when it changes, and every `bridge mcp` relay reads it per request."""
+    tok_file = paths.token_file()
+    token = secrets.token_urlsafe(32)
+    tmp = tok_file.with_name(f".{tok_file.name}.tmp-{os.getpid()}")
+    tmp.unlink(missing_ok=True)
+    _write_private(tmp, token + "\n")
+    os.replace(tmp, tok_file)
+    return token
+
+
+def _step_rotate(s: _Steps, exposed: list[Path], forced: bool) -> None:
+    if not exposed and not forced:
+        return
+    try:
+        rotate_token()
+    except OSError as e:
+        s.fail(f"could not rotate the token in {paths.token_file()}: {e}")
+        return
+    if exposed:
+        where = ", ".join(str(f) for f in exposed)
+        s.ok(f"rotated the Bridge token: the old one was stored in {where} (and any backups of it)")
+    else:
+        s.ok("rotated the Bridge token")
+    print("     Restart open Claude Code, Cursor and Pi sessions so they reconnect through `bridge mcp`.")
 
 
 def _step_home(s: _Steps) -> str | None:
@@ -221,13 +252,13 @@ def _step_launchd(s: _Steps, cfg: config.Config, start_service: bool) -> None:
         s.fail(f"launchctl bootstrap failed: {(cp.stderr or cp.stdout).strip()}")
 
 
-def _step_claude(s: _Steps, cfg: config.Config, token: str) -> None:
+def _step_claude(s: _Steps, cfg: config.Config, exe: str) -> None:
     claude = doctor._which(cfg.claude_bin)
     if not claude:
         s.skip(f"Claude Code: `{cfg.claude_bin}` not installed, MCP entry not added")
         return
     doctor._run([claude, "mcp", "remove", "--scope", "user", "bridge"])  # absent is fine
-    cp = doctor._run(claude_mcp_add_argv(claude, doctor.mcp_url(cfg), token))
+    cp = doctor._run(claude_mcp_add_argv(claude, exe))
     if cp.returncode == 0:
         s.ok("Claude Code: added `bridge` MCP server (user scope)")
     else:
@@ -254,7 +285,7 @@ def _merge_mcp_entry(s: _Steps, label: str, f: Path, entry: dict[str, Any]) -> N
         else:
             f.parent.mkdir(parents=True, exist_ok=True)
             servers["bridge"] = entry
-            _write_private(f, json.dumps(data, indent=2) + "\n")  # it holds the token
+            _write_private(f, json.dumps(data, indent=2) + "\n")  # may hold other servers' secrets
     except OSError as e:
         s.fail(f"{label}: could not write {f}: {e}")
         return
@@ -282,18 +313,18 @@ def _remove_mcp_entry(s: _Steps, label: str, f: Path) -> None:
     s.ok(f"{label}: removed `bridge` from {f}")
 
 
-def _step_cursor(s: _Steps, cfg: config.Config, token: str) -> None:
+def _step_cursor(s: _Steps, cfg: config.Config, exe: str) -> None:
     if not doctor.cursor_dir().exists() and not doctor._which(cfg.cursor_bin):
         s.skip("Cursor: not installed, MCP entry not added")
         return
-    _merge_mcp_entry(s, "Cursor", doctor.cursor_mcp_file(), cursor_entry(doctor.mcp_url(cfg), token))
+    _merge_mcp_entry(s, "Cursor", doctor.cursor_mcp_file(), cursor_entry(exe))
 
 
-def _step_pi(s: _Steps, cfg: config.Config, token: str) -> None:
+def _step_pi(s: _Steps, cfg: config.Config, exe: str) -> None:
     if not doctor.pi_installed(cfg):
         s.skip("Pi: not installed, MCP entry not added")
         return
-    _merge_mcp_entry(s, "Pi", doctor.pi_mcp_file(), pi_entry(doctor.mcp_url(cfg), token))
+    _merge_mcp_entry(s, "Pi", doctor.pi_mcp_file(), pi_entry(exe))
 
 
 def _step_skills(s: _Steps, dest_root: Path | None = None, label: str = "skills") -> None:
@@ -337,20 +368,23 @@ def _remove_path(p: Path) -> None:
         shutil.rmtree(p)
 
 
-def setup(*, start_service: bool = True) -> int:
+def setup(*, start_service: bool = True, rotate: bool = False) -> int:
     s = _Steps()
     token = _step_home(s)
     if token is None:
         return 1
+    exposed = doctor.token_exposures(token)
     try:
         cfg = config.load_config()
     except Exception as e:  # noqa: BLE001 - a broken config.toml stops setup with a clear line
         s.fail(f"could not read {paths.config_file()}: {e}")
         return 1
     _step_launchd(s, cfg, start_service)
-    _step_claude(s, cfg, token)
-    _step_cursor(s, cfg, token)
-    _step_pi(s, cfg, token)
+    exe = bridge_executable()
+    _step_claude(s, cfg, exe)
+    _step_cursor(s, cfg, exe)
+    _step_pi(s, cfg, exe)
+    _step_rotate(s, exposed, rotate)
     _step_skills(s)
     if doctor.pi_installed(cfg):
         _step_skills(s, doctor.pi_skills_dir(), "Pi skills")  # Pi doesn't read ~/.claude/skills

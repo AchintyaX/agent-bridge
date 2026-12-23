@@ -8,7 +8,7 @@ The API only reports on tasks and cancels them. To submit tasks, use the MCP too
 
 Every `/api/*` request needs one of these:
 
-- **Bearer token.** `Authorization: Bearer <token>`, with the token from `~/.bridge/token`, the same one the MCP entries use. The terminal dashboard and the CLI use this.
+- **Bearer token.** `Authorization: Bearer <token>`, with the token from `~/.bridge/token` (the one `bridge mcp` sends for your sessions). The terminal dashboard and the CLI use this.
 - **Browser session.** The `bridge_session_<port>` cookie (for example `bridge_session_7878`), which `bridge open` sets up (see [Web dashboard sign-in](#web-dashboard-sign-in)).
 
 Other rules:

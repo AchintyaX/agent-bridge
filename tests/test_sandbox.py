@@ -353,3 +353,48 @@ def test_pi_worker_sandbox(tmp_path, fake_user_dirs, monkeypatch):
     assert (d["pi_dir"] / "mcp.json").read_text() == "{}"
     moved = _run_sandboxed(profile, tmp_path, ["/bin/mv", str(d["pi_dir"]), str(d["docs"] / "stash")])
     assert moved.returncode != 0 and d["pi_dir"].is_dir()
+
+
+# --- Bridge's secrets ------------------------------------------------------------------------------
+
+
+def test_profile_denies_reading_secret_files_last(tmp_path, fake_user_dirs):
+    d = _layout(tmp_path)
+    secret_dir = tmp_path / "bridge-home"
+    secret_dir.mkdir()
+    link_dir = tmp_path / "link-home"
+    link_dir.symlink_to(secret_dir)
+    secrets = [link_dir / "token", link_dir / "bridge.db"]
+    text = _profile(d, unreadable_files=secrets)
+    deny_i = text.index(";; Bridge's secrets")
+    assert deny_i > text.index(";; Bridge's own files")  # after every allow rule
+    block = text[deny_i:]
+    assert block.splitlines()[1] == "(deny file-read* file-write*"
+    for f in secrets:  # both the path as given and where it really is
+        assert f'(literal "{f}")' in block
+        assert f'(literal "{os.path.realpath(f)}")' in block
+
+
+@darwin_only
+def test_sandboxed_worker_cannot_read_secret_files(tmp_path, fake_user_dirs):
+    d = _layout(tmp_path)
+    home = tmp_path / "bridge-home"
+    home.mkdir()
+    token, db, other = home / "token", home / "bridge.db", home / "config.toml"
+    for f in (token, db, other):
+        f.write_text(f"{f.name}-contents\n")
+    profile = _profile(d, unreadable_files=[token, db])
+    for f in (token, db):
+        r = _run_sandboxed(profile, tmp_path, ["/bin/cat", str(f)])
+        assert r.returncode != 0 and "contents" not in r.stdout, f
+        assert not _sh_write(profile, tmp_path, f)
+    r = _run_sandboxed(profile, tmp_path, ["/bin/cat", str(other)])  # the rest stays readable
+    assert r.returncode == 0 and r.stdout == "config.toml-contents\n"
+    # Python (what `bridge mcp` runs on) gets a plain PermissionError, which the relay treats as
+    # "no bearer token".
+    code = (
+        "import sys; from pathlib import Path\n"
+        "try:\n    Path(sys.argv[1]).read_text()\nexcept OSError as e:\n    print(type(e).__name__)"
+    )
+    r = _run_sandboxed(profile, tmp_path, [sys.executable, "-I", "-c", code, str(token)])
+    assert r.stdout.strip() == "PermissionError", r.stderr

@@ -1,6 +1,7 @@
 """macOS sandbox-exec profile + worker environment (M3).
 
-Profile: read anything, write only the listed paths; lock <wt>/.cursor and <wt>/.claude with
+Profile: read anything except Bridge's secrets (the bearer token file and the task database, which
+holds every worker token), write only the listed paths; lock <wt>/.cursor and <wt>/.claude with
 carve-outs (hooks events/state/logs, plans); git writes limited to the task's own branch.
 See spec "Sandbox spike results", "Git flow" and the W10 finding.
 
@@ -106,6 +107,7 @@ def build_profile(
     harness: Harness,
     runtime_write_paths: Sequence[Path] = (),
     protected_files: Sequence[Path] = (),
+    unreadable_files: Sequence[Path] = (),
     extra_write_paths: list[str] | None = None,
 ) -> str:
     """Return the SBPL profile text.
@@ -114,7 +116,8 @@ def build_profile(
     config dir, which the CLI rewrites). Never the folder that holds the profile itself or
     Claude's --settings file. ``protected_files``: files the worker must never write (the profile,
     the --settings file, logs), denied after every allow rule, so even an ``extra_write_paths``
-    entry or a docs folder that contains them can't reopen them.
+    entry or a docs folder that contains them can't reopen them. ``unreadable_files``: files the
+    worker may neither read nor write (Bridge's bearer token and task database), denied last.
     """
     if not task_id or "/" in task_id:
         raise ValueError(f"invalid task id: {task_id!r}")
@@ -194,6 +197,17 @@ def build_profile(
         parts += [
             ";; Bridge's own files for this task: never worker-writable.",
             block("deny", [_literal(p) for p in protected]),
+        ]
+    secret: list[str] = []
+    for f in unreadable_files:
+        for p in (os.path.abspath(os.path.expanduser(os.fspath(f))), _real(f)):
+            if p not in secret:
+                secret.append(p)
+    if secret:
+        body = "\n".join(f"  {_literal(p)}" for p in secret)
+        parts += [
+            ";; Bridge's secrets: the worker may not even read them.",
+            f"(deny file-read* file-write*\n{body})",
         ]
     return "\n".join(parts) + "\n"
 
