@@ -22,7 +22,7 @@ Other rules:
 
 Responses never contain the Bridge token or a worker token: they show up as `***`.
 
-As an extra safeguard, a request that carries a Bridge worker token in `X-Bridge-Task` gets `403`, since workers have no business with the dashboards. This isn't a hard boundary: a worker that can read `~/.bridge/token` could leave the header out, just as it could on the MCP endpoint.
+As an extra safeguard, a request that carries a Bridge worker token in `X-Bridge-Task` gets `403`, since workers have no business with the dashboards. Workers can't read `~/.bridge/token` (the sandbox denies it), so a worker has no bearer token to try instead.
 
 ## Errors
 

@@ -9,9 +9,9 @@ description: Check on or cancel tasks delegated through Bridge (the local server
 
 ## Look up tasks
 
-- "What's running?" → `list_tasks`: every active task plus the 10 most recent finished ones (`limit` changes that), or `list_tasks(state="running")` for one state. Each row has `id`, `state`, `harness`, `elapsed`, `description` and, if any, `error`. Show one line per task.
+- "What's running?" → `list_tasks`: every active task plus the 10 most recent finished ones (`limit` changes that; `limit=0` lists active tasks only), or `list_tasks(state="running")` for one state. Each row has `id`, `state`, `harness`, `elapsed`, `description` and, if any, `error`. Show one line per task.
 - One task → `get_task(task_id, view="status")`. It doesn't block. Report the state, any error and the verification summary. For the latest progress, call `read_task_docs(task_id, file="CHANGELOG")`.
-- To wait for a live task to finish, call `wait_task(task_id, since=<cursor>)` until the state is terminal, passing the previous result's `cursor` each time; an unchanged task costs one line.
+- To wait for a live task to finish, run `bridge wait <task_id>` as a background shell command (Claude Code: `run_in_background: true`; Pi: in the foreground). It prints one line when the task finishes or needs the user: exit `0` succeeded, `1` failed, `3` needs the user, `4` cancelled. If you can't run it, call `wait_task(task_id)` until the state is terminal, passing the previous result's `cursor` as `since` from the second call on.
 
 States: `queued → running → verifying → merging → succeeded | failed`. `cancelled` and `needs_user` can end a task from any earlier state.
 

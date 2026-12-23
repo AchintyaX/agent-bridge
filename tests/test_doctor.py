@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -163,15 +165,96 @@ def test_server_rejects_token(fake):
     assert "launchctl kickstart -k" in c.fix and "fails running tasks" in c.fix
 
 
+@pytest.mark.parametrize("status", [404, 500])
+def test_server_api_error_fails(fake, status):
+    """/health alone can be another program on the port, or a Bridge whose task API is broken."""
+    fake.api_status = status
+    c = by_name(doctor.run_checks())["Server"]
+    assert not c.ok and f"/api/tasks returned HTTP {status}" in c.detail
+
+
+def test_http_get_never_follows_a_redirect_with_the_token() -> None:
+    """Something else answering on the port must not be able to bounce the bearer token onward."""
+    import http.server
+    import threading
+
+    seen: list[str | None] = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+
+    class Bounce(Target):
+        def do_GET(self):  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_port}/stolen")
+            self.end_headers()
+
+    bounce = http.server.HTTPServer(("127.0.0.1", 0), Bounce)
+    for srv in (target, bounce):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        auth = {"Authorization": "Bearer s3cret"}
+        status = doctor._http_get(f"http://127.0.0.1:{bounce.server_port}/api/tasks", auth)
+        assert status == 302 and seen == []
+        from bridge import cli
+
+        req = urllib.request.Request(f"http://127.0.0.1:{bounce.server_port}/x", headers=auth)
+        with pytest.raises(urllib.error.HTTPError):
+            cli.local_opener().open(req, timeout=3)
+        assert seen == []
+    finally:
+        for srv in (target, bounce):
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_urls_bracket_ipv6() -> None:
+    from bridge.config import Config
+
+    assert doctor.mcp_url(Config(host="::1", port=7878)) == "http://[::1]:7878/mcp"
+    assert doctor.mcp_url(Config(host="127.0.0.1", port=9)) == "http://127.0.0.1:9/mcp"
+
+
+def test_server_check_uses_bracketed_ipv6(fake, monkeypatch) -> None:
+    from bridge.config import Config
+
+    urls: list[str] = []
+    monkeypatch.setattr(doctor, "_http_get", lambda url, headers, timeout=3.0: urls.append(url) or 200)
+    monkeypatch.setattr(doctor, "read_token", lambda: "tok")
+    assert doctor._server_check(Config(host="::1", port=7878)).ok
+    assert urls == ["http://[::1]:7878/health", "http://[::1]:7878/api/tasks?scope=active"]
+
+
+def test_claude_entry_type_read_through_ansi(fake):
+    out = "bridge:\n  \x1b[1mType:\x1b[0m http\n"
+    fake.results[("/x/claude", "mcp", "get", "bridge")] = (0, out)
+    c = by_name(doctor.run_checks())["Claude MCP entry"]
+    assert not c.ok and "older http entry" in c.detail
+
+
 def test_server_health_error(fake):
     fake.http_status = 500
     c = by_name(doctor.run_checks())["Server"]
     assert not c.ok and "HTTP 500" in c.detail
 
 
-@pytest.mark.parametrize("where", [".claude.json", ".cursor/mcp.json"])
+@pytest.mark.parametrize(
+    "where",
+    [".claude.json", ".cursor/mcp.json", ".cursor/mcp.json.bak-20261201-101010", ".pi/agent/mcp.json.bak-1",
+     ".claude.json.backup", ".claude/backups/.claude.json.backup.1766000000"],
+)
 def test_token_in_a_harness_config_fails(fake, where):
+    """Setup's own .bak-* copies and Claude Code's backups count: workers can read them too."""
     f = Path.home() / where
+    f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"mcpServers": {"bridge": {"headers": {"Authorization": "Bearer tok"}}}}))
     c = by_name(doctor.run_checks())["Token"]
     assert not c.ok and not c.warning and str(f) in c.detail and "rotates the token" in c.fix
@@ -203,6 +286,9 @@ def test_cursor_entry_missing_or_wrong(fake):
     f.write_text(json.dumps({"mcpServers": {"bridge": {"command": "/x/other", "args": []}}}))
     c = by_name(doctor.run_checks())["Cursor MCP entry"]
     assert not c.ok and "expected `bridge mcp`" in c.detail
+    f.write_text(json.dumps({"mcpServers": {"bridge": {"command": "/tmp/notbridge", "args": ["mcp"]}}}))
+    c = by_name(doctor.run_checks())["Cursor MCP entry"]
+    assert not c.ok and "expected `bridge mcp`" in c.detail  # the file must be named bridge
     f.write_text("garbage")
     assert not by_name(doctor.run_checks())["Cursor MCP entry"].ok
 

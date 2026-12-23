@@ -117,7 +117,8 @@ def build_profile(
     Claude's --settings file. ``protected_files``: files the worker must never write (the profile,
     the --settings file, logs), denied after every allow rule, so even an ``extra_write_paths``
     entry or a docs folder that contains them can't reopen them. ``unreadable_files``: files the
-    worker may neither read nor write (Bridge's bearer token and task database), denied last.
+    worker may neither read nor write (Bridge's bearer token and task database), denied last,
+    along with the `.<name>.tmp-*` files Bridge writes them through before an atomic rename.
     """
     if not task_id or "/" in task_id:
         raise ValueError(f"invalid task id: {task_id!r}")
@@ -204,7 +205,10 @@ def build_profile(
             if p not in secret:
                 secret.append(p)
     if secret:
-        body = "\n".join(f"  {_literal(p)}" for p in secret)
+        temps = dict.fromkeys(
+            f"^{_re_escape(os.path.dirname(p))}/\\.{_re_escape(os.path.basename(p))}\\.tmp-" for p in secret
+        )
+        body = "\n".join([*(f"  {_literal(p)}" for p in secret), *(f"  {_regex(r)}" for r in temps)])
         parts += [
             ";; Bridge's secrets: the worker may not even read them.",
             f"(deny file-read* file-write*\n{body})",

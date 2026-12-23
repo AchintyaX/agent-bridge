@@ -69,6 +69,9 @@ class _SubmitOnly:
     def is_worker_token(self, token: str | None) -> bool:
         return False
 
+    def is_active_worker_token(self, token: str | None) -> bool:
+        return False
+
     async def submit(self, spec: TaskSpec, *, caller_token: str | None = None) -> Task:
         return Task(id="t-77", spec=spec, worker_token="tok-secret")
 

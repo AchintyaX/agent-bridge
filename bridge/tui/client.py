@@ -113,6 +113,10 @@ class HttpBridgeApi:
         self._backoff = backoff or Backoff()
         self._sleep = sleep
 
+    def set_token(self, token: str) -> None:
+        """Use a new bearer token from the next request on (after a rotation)."""
+        self._http.headers["Authorization"] = f"Bearer {token}"
+
     async def aclose(self) -> None:
         await self._http.aclose()
 

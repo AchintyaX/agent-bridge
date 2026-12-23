@@ -34,9 +34,9 @@ def test_status_is_compact_and_has_no_spec():
     d = views.task_view(t, "status", counts=COUNTS, now=1000.0 + 754)
     assert d == {
         "task_id": "t-1", "state": "running", "harness": "cursor", "elapsed": "12m",
-        "target_branch": "main", "cursor": "v1:running:1:2:0", "next": d["next"],
+        "target_branch": "main", "cursor": views.make_cursor(t, COUNTS), "next": d["next"],
     }  # fmt: skip
-    assert "since='v1:running:1:2:0'" in d["next"]
+    assert f"since={views.make_cursor(t, COUNTS)!r}" in d["next"]
     full_size = len(json.dumps(views.task_view(t, "full")))
     assert len(json.dumps(d)) < 400 < full_size
 
@@ -87,7 +87,8 @@ def test_full_is_the_whole_task_with_entries():
     d = views.task_view(_task(), "full", entries=[entry], counts=COUNTS)
     assert d["spec"]["description"].startswith("Build the thing.")
     assert d["new_docs_entries"] == [entry.to_dict()]
-    assert d["cursor"] == "v1:running:1:2:0"
+    assert d["cursor"].startswith("v2:t-1:running:1:2:0:") and len(d["cursor"].rsplit(":", 1)[1]) == 8
+    assert d["task_id"] == d["id"] == "t-1"  # same key as the other views
     assert "worker_token" not in d
 
 
@@ -111,17 +112,19 @@ def test_bad_view():
 def test_cursor_round_trip_and_junk():
     t = _task(warnings=["a", "b"])
     cursor = views.make_cursor(t, COUNTS)
-    assert views.parse_cursor(cursor) == ("running", COUNTS, 2)
+    assert views.parse_cursor(cursor) == ("t-1", "running", COUNTS, 2, views.fingerprint(t))
+    assert views.parse_cursor("v1:running:1:2:0") == (None, "running", COUNTS, 0, None)  # from before task ids
     for junk in ("", "abc", "v1:running:1:2", "v2:running:1:2:0", "v1:dancing:1:2:0", "v1:running:a:2:0",
-                 "v1:running:-1:2:0"):  # fmt: skip
+                 "v1:running:-1:2:0", "v2::running:1:2:0:abcd1234", "v2:t-1:running:1:2:0", "v2:t-1:running:1:2:0:",
+                 "v3:t-1:running:1:2:0:abcd1234"):  # fmt: skip
         with pytest.raises(ValueError):
             views.parse_cursor(junk)
 
 
 def test_unchanged_line_is_short():
-    line = views.unchanged_line(_task(), "v1:running:1:2:0", now=1065.0)
+    line = views.unchanged_line(_task(), "v2:t-1:running:1:2:0", now=1065.0)
     assert line.startswith("No change: task t-1 is still running (1m05s).")
-    assert "since='v1:running:1:2:0'" in line and len(line) < 200
+    assert "since='v2:t-1:running:1:2:0'" in line and len(line) < 200
 
 
 @pytest.mark.parametrize(("seconds", "text"), [(5, "5s"), (65, "1m05s"), (754, "12m"), (3600 * 2 + 60 * 7, "2h07m")])

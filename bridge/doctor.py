@@ -60,8 +60,9 @@ def _which(name: str) -> str | None:
 def _http_get(url: str, headers: dict[str, str], timeout: float = 3.0) -> int:
     """Return the HTTP status code; raises OSError if nothing answers."""
     req = urllib.request.Request(url, headers=headers)
-    # No proxies: the request carries the bridge token and must go straight to the local server.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    # No proxies or redirects: the request carries the bridge token and must go straight to the
+    # local server. A 3xx comes back as its status, which the callers treat as a failure.
+    opener = config.local_opener()
     try:
         with opener.open(req, timeout=timeout) as resp:  # noqa: S310 (localhost only)
             return int(resp.status)
@@ -119,7 +120,7 @@ def bundled_skills() -> list[Path]:
 
 
 def mcp_url(cfg: config.Config) -> str:
-    return f"http://{cfg.host}:{cfg.port}/mcp"
+    return f"{config.local_base_url(cfg.host, cfg.port)}/mcp"
 
 
 def read_token() -> str | None:
@@ -133,11 +134,23 @@ def claude_config_file() -> Path:
     return Path.home() / ".claude.json"
 
 
+def _harness_config_files() -> list[Path]:
+    """Files a worker can read that may hold an MCP entry: the live configs, setup's own
+    `.bak-*` copies of them, and Claude Code's backups of ~/.claude.json."""
+    home = Path.home()
+    files = [claude_config_file(), cursor_mcp_file(), pi_mcp_file()]
+    for f in (cursor_mcp_file(), pi_mcp_file()):
+        files += sorted(f.parent.glob(f"{f.name}.bak-*"))
+    files += sorted(home.glob(".claude.json.backup*"))
+    files += sorted((home / ".claude" / "backups").glob(".claude.json.backup*"))
+    return files
+
+
 def token_exposures(token: str) -> list[Path]:
-    """Harness config files that contain the token (older setups wrote it into the MCP entries;
-    workers read those files, so a token there is a token every worker has)."""
+    """Harness config files (and their backups) that contain the token. Older setups wrote it
+    into the MCP entries; workers read those files, so a token there is a token every worker has."""
     found = []
-    for f in (claude_config_file(), cursor_mcp_file(), pi_mcp_file()):
+    for f in _harness_config_files():
         try:
             if token in f.read_text(errors="replace"):
                 found.append(f)
@@ -150,7 +163,7 @@ def _relay_entry_problem(entry: dict[str, Any]) -> str | None:
     """Why an mcp.json `bridge` entry isn't the `bridge mcp` relay, or None if it is."""
     if "url" in entry:
         return "`bridge` is an older URL entry that holds the token"
-    if entry.get("args") != ["mcp"] or not str(entry.get("command", "")).endswith("bridge"):
+    if entry.get("args") != ["mcp"] or Path(str(entry.get("command", ""))).name != "bridge":
         return f"`bridge` runs {entry.get('command')!r} {entry.get('args')!r}, expected `bridge mcp`"
     return None
 
@@ -305,7 +318,7 @@ def _pi_version_check(cfg: config.Config) -> Check | None:
 
 
 def _server_check(cfg: config.Config) -> Check:
-    base = f"http://{cfg.host}:{cfg.port}"
+    base = config.local_base_url(cfg.host, cfg.port)
     url = f"{base}/health"
     restart = f"launchctl kickstart -k gui/{os.getuid()}/{LAUNCHD_LABEL}"
     fix = f"run `bridge setup`, or `{restart}`; logs: {paths.bridge_home() / 'logs'}"
@@ -330,6 +343,8 @@ def _server_check(cfg: config.Config) -> Check:
             "with an older token",
             fix=f"restart it (this fails running tasks): `{restart}`",
         )
+    if not 200 <= status < 300:
+        return Check("Server", False, f"{base}/api/tasks returned HTTP {status}", fix=fix)
     return Check("Server", True, f"{url} answers and accepts the token")
 
 
@@ -340,7 +355,8 @@ def _claude_mcp_check(cfg: config.Config, installed: bool) -> Check:
     cp = _run([exe, "mcp", "get", "bridge"])
     if cp.returncode != 0:
         return Check("Claude MCP entry", False, "`bridge` MCP server not configured", fix="bridge setup")
-    kind = next((ln.split(":", 1)[1].strip() for ln in cp.stdout.splitlines() if ln.strip().startswith("Type:")), "")
+    out = _ANSI.sub("", cp.stdout or "")
+    kind = next((ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.strip().startswith("Type:")), "")
     if kind and kind != "stdio":
         return Check(
             "Claude MCP entry", False, f"`bridge` is an older {kind} entry that holds the token", fix="bridge setup"

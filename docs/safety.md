@@ -9,7 +9,7 @@ Workers run unattended with full tool autonomy, so Bridge's safety comes from a 
 
 Every worker, without exception, is started as `sandbox-exec -f <task profile> <cli> -p …`. The macOS kernel enforces the profile on the CLI **and on every process it starts** (shells, test runners, MCP servers it launches).
 
-The profile lets the worker **read anything and use the network**, but **write only to**:
+The profile lets the worker **read anything except Bridge's token and task database, and use the network**, but **write only to**:
 
 - its worktree, `~/.bridge/worktrees/<task-id>`;
 - its docs folder (default `~/.bridge/tasks/<task-id>/`);
@@ -88,7 +88,7 @@ Each worker gets a per-task `BRIDGE_TASK_TOKEN`, sent to Bridge in its MCP heade
 Everything else is refused: `submit_task` (so delegation is at most one level deep: no worker can spawn workers), `cancel_task`, `list_tasks`, and reads of any other task.
 
 !!! note "A cooperative guard, not a security boundary"
-    This guard stops a worker from delegating or touching other tasks *through its own MCP connection*. It doesn't stop a determined worker: reads are open, so a worker can read the MCP config files that contain the Bridge bearer token and call Bridge directly as you, without a worker token. That's acceptable for a single-user tool running on your own machine, where every worker already acts with your user's permissions; the guard is there to keep well-behaved agents from recursing or interfering by accident.
+    A worker never holds the Bridge bearer token: no harness config contains it, and the sandbox denies reading `~/.bridge/token` and the task database. So the only credential a worker has is its own task's token, which gets worker rights and stops working once the task finishes. This is not a hard boundary, though. A worker runs as your user with open network access, so it could, for example, drive a program outside the sandbox that does hold your credentials. Bridge is a single-user tool on your own machine; the guard keeps agents from recursing or interfering by accident, and the token's absence makes doing it on purpose much harder.
 
 ## Commits and attribution
 
@@ -104,4 +104,4 @@ Pi workers use your Pi login and default model (or `pi_model`, or the task's `mo
 
 ## The server
 
-The Bridge server binds to loopback only: `bridge serve` refuses to start if `host` in `~/.bridge/config.toml` is anything other than `127.0.0.1`, `::1` or `localhost`. Every request needs either the bearer token from `~/.bridge/token` (your sessions, through `bridge mcp`, and the dashboards) or a running task's worker token (that worker, with worker rights only). Anything else gets a `401` with a JSON body saying to re-run `bridge setup`; Bridge doesn't use OAuth, so it sends no `WWW-Authenticate` challenge that could send a client looking for a login page. The server also checks the `Origin` header, so a web page in your browser can't drive it.
+The Bridge server binds to loopback only: `bridge serve` refuses to start if `host` in `~/.bridge/config.toml` is anything other than `127.0.0.1`, `::1` or `localhost`. Every request needs either the bearer token from `~/.bridge/token` (your sessions, through `bridge mcp`, and the dashboards) or the worker token of a task that hasn't finished (that worker, with worker rights only). Anything else gets a `401` with a JSON body saying to re-run `bridge setup`; Bridge doesn't use OAuth, so it sends no `WWW-Authenticate` challenge that could send a client looking for a login page. The server also checks the `Origin` header, so a web page in your browser can't drive it.

@@ -10,6 +10,7 @@ needs_user/failed with ErrorInfo. Parallel tasks allowed (M4), no cap.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
 import signal
@@ -111,6 +112,12 @@ class TaskService:
             return False
         return self._find_by_token(token) is not None
 
+    def is_active_worker_token(self, token: str | None) -> bool:
+        """True if token belongs to a task that hasn't finished: what a worker token alone may
+        authenticate with. A finished task's token still marks its holder as a worker."""
+        task = self._find_by_token(token) if token else None
+        return task is not None and not task.state.terminal
+
     async def submit(self, spec: TaskSpec, *, caller_token: str | None = None) -> Task:
         """Validate (M1), refuse worker callers (M6), persist, start in the background, return now."""
         if self.is_worker_token(caller_token):
@@ -175,6 +182,12 @@ class TaskService:
             watcher = self._wait_watchers[task_id] = DocsWatcher(Path(task.docs_path))
         entries = watcher.poll() if watcher else []
         return self.get(task_id), entries
+
+    def wait_seen(self, task_id: str) -> dict[str, int]:
+        """Entries per file that wait() has handed out for this task: the cursor that matches
+        exactly what those callers received (a fresh count could include an unsent entry)."""
+        watcher = self._wait_watchers.get(task_id)
+        return watcher.seen() if watcher else self.docs_since(task_id, {})[1]
 
     def docs_since(self, task_id: str, seen: dict[str, int]) -> tuple[list[DocsEntry], dict[str, int]]:
         """Docs entries past `seen` (entries per file) and the new counts. Stateless, so any
@@ -308,7 +321,8 @@ class TaskService:
 
     def _find_by_token(self, token: str) -> Task | None:
         for task in self._live.values():
-            if task.worker_token == token:
+            # bytes: compare_digest refuses non-ASCII str, and the header is caller-controlled
+            if task.worker_token and hmac.compare_digest(task.worker_token.encode(), token.encode()):
                 return task
         found = self._store.find_by_worker_token(token)
         return self._live.get(found.id, found) if found else None

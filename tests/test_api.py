@@ -17,7 +17,7 @@ import httpx2
 import pytest
 import uvicorn
 
-from bridge import api, paths
+from bridge import api, config, paths
 from bridge.config import Config
 from bridge.models import ErrorInfo, ErrorKind, Harness, Task, TaskSpec, TaskState
 from bridge.runner import TaskService
@@ -158,6 +158,18 @@ async def test_worker_token_gets_403(env: SimpleNamespace) -> None:
     for placeholder in ("${BRIDGE_TASK_TOKEN}", "human", "not-a-worker"):
         r = await env.http.get("/api/tasks", headers={**BEARER, "X-Bridge-Task": placeholder})
         assert r.status_code == 200, placeholder
+
+
+async def test_non_ascii_worker_header_is_refused_not_a_crash(env: SimpleNamespace) -> None:
+    """compare_digest raises on non-ASCII str: the header must not turn into a 500."""
+    task = add_task(env, "t-live", worker_token=WORKER)
+    env.service._live[task.id] = env.service.get(task.id)  # the lookup walks live tasks first
+    header = [(b"X-Bridge-Task", "é".encode())]
+    r = await env.http.post("/mcp", json={}, headers=header)
+    assert r.status_code == 401
+    r = await env.http.get("/api/tasks", headers=[*BEARER.items(), *header])
+    assert r.status_code == 200  # not a worker token: the bearer decides
+    assert not env.service.is_active_worker_token("é") and not env.service.is_worker_token("é")
 
 
 @pytest.mark.parametrize("host", ["evil.example", "evil.example:7878", "127.0.0.1.evil.com", "127.0.0.1@evil.com"])
@@ -636,9 +648,9 @@ def test_is_loopback_host(host: str, ok: bool) -> None:
 
 
 def test_local_base_url() -> None:
-    assert api.local_base_url("127.0.0.1", 7878) == "http://127.0.0.1:7878"
-    assert api.local_base_url("::1", 9) == "http://[::1]:9"
-    assert api.local_base_url("[::1]", 9) == "http://[::1]:9"
+    assert config.local_base_url("127.0.0.1", 7878) == "http://127.0.0.1:7878"
+    assert config.local_base_url("::1", 9) == "http://[::1]:9"
+    assert config.local_base_url("[::1]", 9) == "http://[::1]:9"
 
 
 # ---------------------------------------------------------------- review follow-ups

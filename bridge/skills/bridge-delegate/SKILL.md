@@ -35,11 +35,20 @@ Gotcha: the worker starts from the user's uncommitted files, but only the worker
 
 ## 3. Submit and wait
 
-1. Call `submit_task` with the spec. It returns at once with `task_id`, `state`, a `cursor` and a `next` hint. If it rejects the spec, fix what the error names and submit again. If a preflight check already found something only the user can fix, the result opens with a sentence for the user and `state` is `needs_user`: go straight to step 4.
+1. Call `submit_task` with the spec. It returns at once with `task_id`, `state`, `wait_command`, a `cursor` and a `next` hint. If it rejects the spec, fix what the error names and submit again. If a preflight check already found something only the user can fix, the result opens with a sentence for the user and `state` is `needs_user`: go straight to step 4.
 2. Tell the user the task is running (one line, with the `task_id`).
-3. Call `wait_task(task_id, since=<cursor>)` until the state is terminal: `succeeded`, `failed`, `needs_user` or `cancelled`. Always pass the `cursor` from the previous result as `since`. Each call blocks for up to 45 seconds and returns a short status: state, error, warnings, a verification summary and the titles of new `DECISIONS.md` / `CHANGELOG.md` entries (relay those titles to the user as progress). If nothing changed, it returns a single "No change" line with the next cursor.
+3. Wait **without polling**: run `wait_command` (`bridge wait <task_id>`) as a shell command.
+   - **Claude Code**: run it with the Bash tool's `run_in_background: true`. You're notified when it exits. Don't check on it meanwhile; carry on with other work or end your turn.
+   - **Cursor**: run it as a background shell command. The CLI starts a new turn when it finishes.
+   - **Pi**: there are no background commands; run it in the foreground (it blocks until the task ends).
+
+   It prints one line and exits with a code: `0` succeeded, `1` failed, `3` needs the user, `4` cancelled, `6` stopped waiting (2 hours by default; run it again), `7` can't reach Bridge, `8` unknown task. For progress updates while you wait, add `--until milestone`: it also exits with `5` on each new `CHANGELOG.md` / `DECISIONS.md` entry, and its line ends with the command that keeps waiting.
+
+   If the shell can't run `bridge` (not found, or exit `7` from a sandboxed shell), fall back to `wait_task(task_id, since=<cursor>)` until the state is terminal, passing the previous result's `cursor` each time. An unchanged task then costs one "No change" line.
 
 ## 4. Relay the result
+
+Exit codes `0`, `1`, `3` and `4` match the states below; for `needs_user` the printed line opens with the sentence for the user.
 
 - `succeeded`: the work is verified and fast-forward merged into `target_branch` locally (never pushed). Summarize what changed; use the `bridge-review` skill to show the commits.
 - `failed`: nothing was merged. Use the `bridge-review` skill to explain which verification step failed and why.

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -57,6 +58,9 @@ class FakeService:
     def is_worker_token(self, token: str | None) -> bool:
         return token == WORKER
 
+    def is_active_worker_token(self, token: str | None) -> bool:
+        return any(t.worker_token == token and not t.state.terminal for t in self.tasks.values()) if token else False
+
     async def submit(self, spec: TaskSpec, *, caller_token: str | None = None) -> Task:
         self.submits.append((spec, caller_token))
         if self.submit_error:
@@ -71,6 +75,10 @@ class FakeService:
     def entries(self, task_id: str) -> list[DocsEntry]:
         self.get(task_id)
         return self.docs.get(task_id, [DocsEntry("CHANGELOG.md", "2026-01-01T00:00:00Z", "started", "body")])
+
+    def wait_seen(self, task_id: str) -> dict[str, int]:
+        handed_out = self.entries(task_id)[:1]  # what wait() returned
+        return {n: sum(e.file == n for e in handed_out) for n in ("DECISIONS.md", "CHANGELOG.md")}
 
     def docs_since(self, task_id: str, seen: dict[str, int]) -> tuple[list[DocsEntry], dict[str, int]]:
         all_entries = self.entries(task_id)
@@ -416,6 +424,31 @@ async def test_no_bearer_and_no_valid_worker_token_is_401(base_url: str, headers
     assert r.status_code == 401
 
 
+@pytest.mark.parametrize(
+    "state", [TaskState.SUCCEEDED, TaskState.FAILED, TaskState.NEEDS_USER, TaskState.CANCELLED]
+)
+async def test_finished_tasks_worker_token_alone_is_401(base_url: str, service: FakeService, state) -> None:
+    """A finished task's token no longer opens /mcp: a lingering child process can't keep reading."""
+    service.add(Task(id="t-1", spec=_spec(), state=state, worker_token=WORKER))
+    async with httpx2.AsyncClient() as http:
+        r = await http.post(f"{base_url}/mcp", json={}, headers={"X-Bridge-Task": WORKER})
+    assert r.status_code == 401
+
+
+def test_runner_active_worker_token(bridge_home) -> None:
+    from bridge import paths
+    from bridge.config import Config
+    from bridge.runner import TaskService
+    from bridge.store import TaskStore
+
+    svc = TaskService(TaskStore(paths.db_file()), Config())
+    svc._store.create(Task(id="t-a", spec=_spec(), state=TaskState.RUNNING, worker_token="tok-a"))
+    svc._store.create(Task(id="t-b", spec=_spec(), state=TaskState.SUCCEEDED, worker_token="tok-b"))
+    assert svc.is_active_worker_token("tok-a") and svc.is_worker_token("tok-a")
+    assert not svc.is_active_worker_token("tok-b") and svc.is_worker_token("tok-b")
+    assert not svc.is_active_worker_token("tok-zzz") and not svc.is_active_worker_token(None)
+
+
 async def test_stale_bearer_with_valid_worker_token_is_a_worker(base_url: str, service: FakeService) -> None:
     """A worker started before a token rotation still sends the old bearer token: its own task
     token keeps it working, as a worker."""
@@ -440,6 +473,38 @@ def test_token_source_rereads_a_changed_file(tmp_path) -> None:
     assert server_mod.TokenSource("fixed")() == "fixed"
     with pytest.raises(ValueError):
         server_mod.TokenSource("")
+
+
+def test_token_source_retries_after_a_failed_read(tmp_path, monkeypatch) -> None:
+    """A read that fails between stat() and read_text() must not make the new file look seen."""
+    f = tmp_path / "token"
+    f.write_text("first\n")
+    src = server_mod.TokenSource("first", f)
+    f.write_text("second\n")
+    real_read = type(f).read_text
+    monkeypatch.setattr(type(f), "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError()))
+    assert src() == "first"
+    monkeypatch.setattr(type(f), "read_text", real_read)
+    assert src() == "second"
+
+
+def test_token_source_built_after_a_rotation_reads_the_file(tmp_path) -> None:
+    """serve() reads the token, then builds the source: a rotation in between must not stick."""
+    f = tmp_path / "token"
+    f.write_text("new-token\n")  # rotated after serve() read "old-token"
+    assert server_mod.TokenSource("old-token", f)() == "new-token"
+
+
+def test_token_source_sees_a_same_size_same_mtime_swap(tmp_path) -> None:
+    f = tmp_path / "token"
+    f.write_text("aaaa\n")
+    src = server_mod.TokenSource("aaaa", f)
+    st = f.stat()
+    tmp = tmp_path / ".token.tmp-1"
+    tmp.write_text("bbbb\n")
+    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))  # same size and mtime: only the inode differs
+    os.replace(tmp, f)
+    assert src() == "bbbb"
 
 
 async def test_rotated_token_takes_effect_without_restart(tmp_path, service: FakeService) -> None:
@@ -500,6 +565,45 @@ async def test_since_cursor_makes_an_unchanged_task_one_line(base_url: str, serv
     assert len(service.waits) == 4  # every valid call long-polls; a bad cursor is refused first
 
 
+async def test_since_on_a_finished_task_returns_the_full_status(base_url: str, service: FakeService) -> None:
+    """Passing a finished task's own cursor back must not say "keep waiting"."""
+    err = ErrorInfo(kind=ErrorKind.HARNESS_AUTH, message="Cursor CLI is not logged in.", user_action="agent login")
+    service.add(Task(id="t-n", spec=_spec(), state=TaskState.NEEDS_USER, worker_token=WORKER, error=err))
+    service.add(Task(id="t-s", spec=_spec(), state=TaskState.SUCCEEDED, worker_token="tok-s", merged_commit="abc"))
+    async with mcp_client(base_url, "auto") as c:
+        for tid in ("t-n", "t-s"):
+            first = _text(await c.call_tool("wait_task", {"task_id": tid, "timeout_s": 0}))
+            cursor = json.loads(first[first.index("{"):])["cursor"]
+            again = _text(await c.call_tool("wait_task", {"task_id": tid, "timeout_s": 0, "since": cursor}))
+            assert not again.startswith("No change"), tid
+        assert again.startswith("{") and '"merged_commit": "abc"' in again
+        needs = _text(await c.call_tool("wait_task", {"task_id": "t-n", "since": "v1:needs_user:0:1:0"}))
+        assert needs.startswith("Task t-n needs the user") and "agent login" in needs
+
+
+async def test_cursor_of_another_task_is_refused(base_url: str, service: FakeService) -> None:
+    service.add(Task(id="t-1", spec=_spec(), state=TaskState.RUNNING, worker_token=WORKER))
+    async with mcp_client(base_url, "auto") as c:
+        bad = await c.call_tool("wait_task", {"task_id": "t-1", "since": "v2:t-2:running:0:1:0:abcd1234"})
+        assert bad.is_error and "cursor for task t-2, not t-1" in _text(bad)
+        old = await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0, "since": "v1:running:0:1:0"})
+        assert not old.is_error  # a v1 cursor (no task id) still works
+
+
+async def test_cursor_without_since_matches_what_was_sent(base_url: str, service: FakeService) -> None:
+    """An entry written between the wait and the count must not be marked seen."""
+    service.add(Task(id="t-1", spec=_spec(), state=TaskState.RUNNING, worker_token=WORKER))
+    service.docs["t-1"] = [
+        DocsEntry("CHANGELOG.md", "2026-01-01T00:00:00Z", "started", "b"),
+        DocsEntry("CHANGELOG.md", "2026-01-01T00:01:00Z", "raced in", "b"),  # FakeService.wait hands out 1
+    ]
+    async with mcp_client(base_url, "auto") as c:
+        first = json.loads(_text(await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0})))
+        assert first["new_entries"] == ["CHANGELOG 2026-01-01T00:00:00Z — started"]
+        nxt = json.loads(_text(await c.call_tool("wait_task", {"task_id": "t-1", "since": first["cursor"]})))
+        assert nxt["new_entries"] == ["CHANGELOG 2026-01-01T00:01:00Z — raced in"]
+
+
 async def test_since_does_not_consume_the_shared_entries(base_url: str, service: FakeService) -> None:
     service.add(Task(id="t-1", spec=_spec(), state=TaskState.RUNNING, worker_token=WORKER))
     async with mcp_client(base_url, "auto") as c:
@@ -508,6 +612,27 @@ async def test_since_does_not_consume_the_shared_entries(base_url: str, service:
     # With a cursor the entries come from docs_since; the shared "since your last call" watcher
     # is left alone for callers without one.
     assert service.poll_docs == [False, True]
+
+
+async def test_since_reports_warning_and_report_changes(base_url: str, service: FakeService) -> None:
+    """Same state, same docs: a new warning or a new verification report still comes back."""
+    service.add(Task(id="t-1", spec=_spec(), state=TaskState.VERIFYING, worker_token=WORKER))
+    async with mcp_client(base_url, "auto") as c:
+        cursor = json.loads(_text(await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0})))["cursor"]
+        service.tasks["t-1"].warnings = ["the worker made no commits"]
+        out = _text(await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0, "since": cursor}))
+        assert not out.startswith("No change") and "no commits" in out
+        cursor = json.loads(out)["cursor"]
+        passed = {"command": "pytest", "exit_code": 0, "output": "", "timed_out": False}
+        service.tasks["t-1"].verification_report = [passed]
+        out = _text(await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0, "since": cursor}))
+        assert not out.startswith("No change") and '"passed": 1' in out
+        cursor = json.loads(out)["cursor"]
+        same = _text(await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0, "since": cursor}))
+        assert same.startswith("No change")
+        report = _text(await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0, "since": cursor,
+                                                       "view": "report"}))  # fmt: skip
+        assert report.startswith("{")  # only the status view collapses to one line
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -530,8 +655,15 @@ async def test_submit_returns_a_cursor(base_url: str, service: FakeService) -> N
             "harness": "cursor", "description": "d", "success_criteria": ["c"], "verification": ["true"],
             "repo_path": "/tmp/repo",
         })))  # fmt: skip
-    assert body["cursor"] == "v1:queued:0:1:0"  # entries already in the docs folder count as seen
+    # entries already in the docs folder count as seen
+    assert body["cursor"].startswith(f"v2:{body['task_id']}:queued:0:1:0:")
     assert f"since={body['cursor']!r}" in body["next"]
+    assert body["wait_command"].endswith(f"bridge wait {body['task_id']}")  # absolute path to the CLI
+    assert "background" in body["next"]
+
+
+def test_instructions_point_at_bridge_wait() -> None:
+    assert "bridge wait <task_id>" in server_mod.INSTRUCTIONS and "background" in server_mod.INSTRUCTIONS
 
 
 async def test_list_tasks_active_plus_recent_finished(base_url: str, service: FakeService) -> None:
@@ -544,5 +676,7 @@ async def test_list_tasks_active_plus_recent_finished(base_url: str, service: Fa
         assert set(rows[0]) == {"id", "state", "harness", "elapsed", "description"}
         three = json.loads(_text(await c.call_tool("list_tasks", {"limit": 3})))["tasks"]
         assert [r["id"] for r in three] == ["t-live", "t-done-14", "t-done-13", "t-done-12"]
+        active = json.loads(_text(await c.call_tool("list_tasks", {"limit": 0})))["tasks"]
+        assert [r["id"] for r in active] == ["t-live"]
         only = json.loads(_text(await c.call_tool("list_tasks", {"state": "succeeded", "limit": 2})))["tasks"]
         assert [r["id"] for r in only] == ["t-done-14", "t-done-13"]

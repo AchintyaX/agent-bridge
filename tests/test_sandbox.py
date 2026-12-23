@@ -373,6 +373,10 @@ def test_profile_denies_reading_secret_files_last(tmp_path, fake_user_dirs):
     for f in secrets:  # both the path as given and where it really is
         assert f'(literal "{f}")' in block
         assert f'(literal "{os.path.realpath(f)}")' in block
+    # the temp file a rotation writes before its atomic rename
+    escaped = sandbox._re_escape(os.path.realpath(secret_dir)).replace("\\", "\\\\")
+    assert f'(regex "^{escaped}/\\\\.token\\\\.tmp-")' in block
+    assert f'(regex "^{escaped}/\\\\.bridge\\\\.db\\\\.tmp-")' in block
 
 
 @darwin_only
@@ -381,10 +385,11 @@ def test_sandboxed_worker_cannot_read_secret_files(tmp_path, fake_user_dirs):
     home = tmp_path / "bridge-home"
     home.mkdir()
     token, db, other = home / "token", home / "bridge.db", home / "config.toml"
-    for f in (token, db, other):
+    temp = home / ".token.tmp-123"  # what rotate_token writes before renaming it over the token
+    for f in (token, db, other, temp):
         f.write_text(f"{f.name}-contents\n")
     profile = _profile(d, unreadable_files=[token, db])
-    for f in (token, db):
+    for f in (token, db, temp):
         r = _run_sandboxed(profile, tmp_path, ["/bin/cat", str(f)])
         assert r.returncode != 0 and "contents" not in r.stdout, f
         assert not _sh_write(profile, tmp_path, f)

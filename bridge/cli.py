@@ -1,4 +1,4 @@
-"""`bridge` command: setup, doctor, uninstall, serve, mcp, status, tui, open, version."""
+"""`bridge` command: setup, doctor, uninstall, serve, mcp, wait, status, tui, open, version."""
 
 from __future__ import annotations
 
@@ -30,6 +30,27 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("serve", help="run the server in the foreground (launchd runs this)")
     mp = sub.add_parser("mcp", help="MCP over stdio, relayed to the server (harnesses run this)")
     mp.add_argument("--url", help=argparse.SUPPRESS)  # tests: relay to another server
+    wp = sub.add_parser(
+        "wait",
+        help="wait for a task, then print one line (run it in the background after delegating)",
+        description=(
+            "Block until a delegated task finishes or needs you, print one line, and exit with a code: "
+            "0 succeeded, 1 failed, 2 usage error, 3 needs the user, 4 cancelled, 5 milestone (--until "
+            "milestone), 6 timed out waiting, 7 can't reach Bridge or token refused, 8 unknown task."
+        ),
+    )
+    wp.add_argument("task_id")
+    wp.add_argument(
+        "--until",
+        choices=("terminal", "milestone"),
+        default="terminal",
+        help="terminal (default): until it finishes or needs you; milestone: also on each new docs entry",
+    )
+    wp.add_argument("--after", type=int, help="docs entries already seen (with --until milestone)")
+    wp.add_argument(
+        "--timeout", type=float, default=7200.0, help="give up after this many seconds (default 7200; 0 = never)"
+    )
+    wp.add_argument("--json", action="store_true", help="print a JSON object instead of a line")
     st = sub.add_parser("status", help="list tasks")
     st.add_argument("--all", action="store_true", help="include finished tasks")
     tp = sub.add_parser("tui", help="open the terminal dashboard (needs the server running)")
@@ -80,9 +101,11 @@ def _status(show_all: bool) -> int:
 
 
 def local_opener() -> urllib.request.OpenerDirector:
-    """urllib opener for the local Bridge server that ignores HTTP(S)_PROXY and system proxies, so
-    the bearer token never goes to a proxy."""
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    """urllib opener for the local Bridge server: no proxies and no redirects (the requests carry
+    the bearer token)."""
+    from bridge import config
+
+    return config.local_opener()
 
 
 def _local_api() -> tuple[str, str | None]:
@@ -90,10 +113,11 @@ def _local_api() -> tuple[str, str | None]:
     from bridge import config, paths
 
     cfg = config.load_config()
-    host = cfg.host.strip().removeprefix("[").removesuffix("]")
-    base_url = f"http://[{host}]:{cfg.port}" if ":" in host else f"http://{host}:{cfg.port}"
-    token_path = paths.token_file()
-    token = token_path.read_text().strip() if token_path.is_file() else ""
+    base_url = config.local_base_url(cfg.host, cfg.port)
+    try:
+        token = paths.token_file().read_text().strip()
+    except OSError:  # missing, or unreadable (e.g. from a sandboxed shell)
+        token = ""
     return base_url, token or None
 
 
@@ -180,6 +204,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             from bridge import config, doctor, mcp_relay
 
             return mcp_relay.main(args.url or doctor.mcp_url(config.load_config()))
+        case "wait":
+            from bridge import waiting
+
+            return waiting.main(
+                args.task_id, until=args.until, after=args.after, timeout_s=args.timeout, as_json=args.json
+            )
         case "status":
             return _status(args.all)
         case "tui":

@@ -104,6 +104,10 @@ class DocsWatcher:
             counts[name] = len(entries)
         return _sorted(new), counts
 
+    def seen(self) -> dict[str, int]:
+        """Entries per file that poll() has returned so far."""
+        return dict(self._seen)
+
     def poll(self) -> list[DocsEntry]:
         """Entries added since the last poll (both files), oldest first."""
         new: list[DocsEntry] = []

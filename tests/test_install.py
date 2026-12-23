@@ -456,12 +456,47 @@ def test_clean_rerun_keeps_the_token(fake, capsys):
     assert "rotated" not in capsys.readouterr().out
 
 
+def test_setup_rotates_a_token_found_only_in_claude_config(fake, capsys):
+    """An older Claude Code entry (an http URL entry with the bearer header) in ~/.claude.json."""
+    b = home() / ".bridge"
+    b.mkdir()
+    (b / "token").write_text("old-claude-token\n")
+    old = {"mcpServers": {"bridge": {"type": "http", "url": "http://127.0.0.1:7878/mcp",
+                                     "headers": {"Authorization": "Bearer old-claude-token"}}}}  # fmt: skip
+    (home() / ".claude.json").write_text(json.dumps(old))
+    assert install.setup() == 0
+    new = token()
+    assert new != "old-claude-token"
+    claude = "/fake/claude-bin/claude"
+    assert [claude, "mcp", "remove", "--scope", "user", "bridge"] in fake.calls  # the old entry goes
+    add = fake.calls_starting(claude, "mcp", "add-json")[0]
+    assert new not in " ".join(add) and "old-claude-token" not in " ".join(add)
+    out = capsys.readouterr().out
+    assert str(home() / ".claude.json") in out and "Restart open" in out
+    assert doctor.token_exposures(new) == []
+
+
+def test_setup_rotates_a_token_left_in_a_backup(fake, capsys):
+    """An old entry survives in a .bak-* copy (e.g. from an uninstall before upgrading)."""
+    b = home() / ".bridge"
+    b.mkdir()
+    (b / "token").write_text("old-backed-up-token\n")
+    (home() / ".cursor").mkdir()
+    (home() / ".cursor/mcp.json.bak-20261201-101010").write_text('{"Authorization": "Bearer old-backed-up-token"}')
+    assert install.setup() == 0
+    assert token() != "old-backed-up-token"
+    assert ".cursor/mcp.json.bak-20261201-101010" in capsys.readouterr().out
+
+
 def test_rotate_token_flag(fake, capsys):
     install.setup()
     first = token()
+    capsys.readouterr()
     assert install.setup(rotate=True) == 0
     assert token() != first
-    assert "rotated the Bridge token" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "rotated the Bridge token" in out
+    assert "Restart open" not in out  # every entry already reads the token per request
     assert not list((home() / ".bridge").glob(".token.tmp-*"))
 
 

@@ -69,11 +69,11 @@ flowchart TB
 
 | Part | Where | What it does |
 |---|---|---|
-| MCP endpoint | `bridge/server.py` | Streamable HTTP on `/mcp`, bound to loopback only. Checks the `Origin` header, then the bearer token in `~/.bridge/token`. A worker token in `X-Bridge-Task` marks the caller as a worker. |
+| MCP endpoint | `bridge/server.py` | Streamable HTTP on `/mcp`, bound to loopback only. Checks the `Origin` header, then accepts either the bearer token in `~/.bridge/token` or, on its own, the worker token of an unfinished task in `X-Bridge-Task`, which gets worker rights only. Harnesses reach it through the `bridge mcp` stdio relay, which adds the right header. |
 | `TaskService` | `bridge/runner.py` | The one core API: submit, wait, cancel, report an issue, and the task lifecycle. The MCP tools, the `bridge` CLI and the dashboards are all thin clients of it. |
 | Task store | `bridge/store.py` | SQLite, one row per task. Every state change is written before anyone is notified. |
 | Adapters | `bridge/adapters/` | One per harness. Builds the command line, parses the CLI's event stream into common events, classifies how the process exited, and resumes a session. |
-| Sandbox | `bridge/sandbox.py` | Writes the `sandbox-exec` profile for each task: read anything, write only the task's worktree, docs folder and the CLI's own state folders. |
+| Sandbox | `bridge/sandbox.py` | Writes the `sandbox-exec` profile for each task: read anything except Bridge's token and task database, write only the task's worktree, docs folder and the CLI's own state folders. |
 | Harness config | `bridge/harness_config.py`, `bridge/protection.py` | A private CLI config per task, with prod protection in the form each CLI enforces: deny rules for Claude Code and Cursor, a guard extension for Pi. |
 | Verifier | `bridge/verifier.py` | Runs the spec's verification commands in the worktree, under the same sandbox, with a time limit. |
 | Git flow | `bridge/gitflow.py` | Snapshot, worktree, rebase check, fast-forward merge, cleanup. Never pushes. |

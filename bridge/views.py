@@ -14,6 +14,8 @@ warnings. Pass it back as `since`; an unchanged task then gets a one-line answer
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from typing import Any, Literal
 
@@ -24,21 +26,35 @@ View = Literal["status", "report", "full"]
 VIEWS: tuple[View, ...] = ("status", "report", "full")
 OUTPUT_TAIL = 1500  # characters of a failing check's output in the status view
 DETAIL_TAIL = 600  # characters of an error's detail (stderr tail) in the status view
-_CURSOR_PREFIX = "v1"
+# v2:<task id>:<state>:<DECISIONS>:<CHANGELOG>:<warnings>:<fingerprint>; v1 had no task id or fingerprint
+_CURSOR_PREFIX = "v2"
 
 
 # ---------------------------------------------------------------- cursor
 
 
+def fingerprint(task: Task) -> str:
+    """8 hex chars that change when anything the status view shows changes without a state
+    change: the error, the verification report, the merged commit, the branch."""
+    shown = [task.error.to_dict() if task.error else None, task.verification_report, task.merged_commit, task.branch]
+    return hashlib.sha256(json.dumps(shown, sort_keys=True, default=str).encode()).hexdigest()[:8]
+
+
 def make_cursor(task: Task, counts: dict[str, int]) -> str:
-    parts = [_CURSOR_PREFIX, str(task.state), *(str(counts.get(name, 0)) for name in DOCS_FILES)]
-    return ":".join([*parts, str(len(task.warnings))])
+    parts = [_CURSOR_PREFIX, task.id, str(task.state), *(str(counts.get(name, 0)) for name in DOCS_FILES)]
+    return ":".join([*parts, str(len(task.warnings)), fingerprint(task)])
 
 
-def parse_cursor(cursor: str) -> tuple[str, dict[str, int], int]:
-    """(state, docs entries seen per file, warnings seen). ValueError if it isn't one of ours."""
+def parse_cursor(cursor: str) -> tuple[str | None, str, dict[str, int], int, str | None]:
+    """(task id, state, docs entries seen per file, warnings seen, fingerprint); the task id and
+    fingerprint are None for a v1 cursor. ValueError if it isn't one of ours."""
     parts = cursor.strip().split(":")
-    if len(parts) != 3 + len(DOCS_FILES) or parts[0] != _CURSOR_PREFIX:
+    task_id: str | None = None
+    fp: str | None = None
+    if parts and parts[0] == _CURSOR_PREFIX and len(parts) == 5 + len(DOCS_FILES) and parts[1] and parts[-1]:
+        task_id = parts.pop(1)
+        fp = parts.pop()
+    elif not (parts and parts[0] == "v1" and len(parts) == 3 + len(DOCS_FILES)):
         raise ValueError("since must be the `cursor` value from a previous Bridge reply")
     state = parts[1]
     TaskState(state)  # ValueError if unknown
@@ -46,7 +62,7 @@ def parse_cursor(cursor: str) -> tuple[str, dict[str, int], int]:
     warnings = int(parts[-1])
     if warnings < 0 or any(n < 0 for n in counts.values()):
         raise ValueError("since must be the `cursor` value from a previous Bridge reply")
-    return state, counts, warnings
+    return task_id, state, counts, warnings, fp
 
 
 # ---------------------------------------------------------------- pieces
@@ -110,8 +126,8 @@ def _next_hint(task: Task, cursor: str) -> str | None:
     if task.state.terminal:
         return None
     return (
-        f"Task is {task.state}. Call wait_task(task_id={task.id!r}, since={cursor!r}) to wait for "
-        "the next change; each call blocks for at most 50 seconds."
+        f"Task is {task.state}. Call wait_task(task_id={task.id!r}, since={cursor!r}) to keep "
+        "waiting: each call returns when the task finishes, or after at most 50 seconds."
     )
 
 
@@ -134,7 +150,7 @@ def task_view(
     cursor = make_cursor(task, counts) if counts is not None else None
 
     if view == "full":
-        d = task.to_dict()
+        d = {"task_id": task.id, **task.to_dict()}  # `task_id` as in the other views (and `id` as stored)
         if entries is not None:
             d["new_docs_entries"] = [e.to_dict() for e in entries]
     else:

@@ -63,7 +63,7 @@ You're in Claude Code and want Cursor to take a side task, or the other way roun
 
 - **Native delegation.** Claude Code, Cursor and Pi all talk to Bridge over MCP. You just say *"delegate this to Cursor: …"*.
 - **Isolated.** Each task gets its own git worktree and branch, so parallel tasks don't collide with you or each other.
-- **Contained.** Every worker runs inside a `sandbox-exec` profile: it can read anything, but in your repo it can write only its worktree, its notes folder and its own git branch. (It can also write a few places the CLIs need, such as their own settings folders; see [Safety](safety.md).)
+- **Contained.** Every worker runs inside a `sandbox-exec` profile: it can read anything except Bridge's own token and task database, but in your repo it can write only its worktree, its notes folder and its own git branch. (It can also write a few places the CLIs need, such as their own settings folders; see [Safety](safety.md).)
 - **Verified.** A worker saying "done" isn't success. Bridge runs the task's verification commands on its own and merges only if they all pass.
 - **Honest about blockers.** If a person has to act (log in, wait out a usage limit, resolve a conflict), the task ends as `needs_user` with the exact fix, and your agent relays it to you.
 

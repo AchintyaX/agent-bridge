@@ -83,7 +83,8 @@ class Relay:
         )
         self._session_id: str | None = None
         self._version: str | None = None  # negotiated by the initialize handshake
-        self._inflight: dict[Any, asyncio.Task[None]] = {}
+        self._inflight: dict[Any, asyncio.Task[None]] = {}  # requests, by id (for cancellation)
+        self._tasks: set[asyncio.Task[None]] = set()  # every forward, notifications included
 
     # -- message handling
 
@@ -97,11 +98,21 @@ class Relay:
             if task is not None:
                 task.cancel()
         task = asyncio.create_task(self._forward(message))
+        self._tasks.add(task)  # a strong reference until it's done
+        task.add_done_callback(self._tasks.discard)
         request_id = message.get("id") if isinstance(message, dict) and "method" in message else None
         if request_id is not None:
             self._inflight[request_id] = task
-            task.add_done_callback(lambda _t, rid=request_id: self._inflight.pop(rid, None))
+            task.add_done_callback(lambda t, rid=request_id: self._forget(rid, t))
         return task
+
+    def _forget(self, request_id: Any, task: asyncio.Task[None]) -> None:
+        if self._inflight.get(request_id) is task:  # a newer request may reuse the id
+            del self._inflight[request_id]
+
+    @property
+    def pending(self) -> list[asyncio.Task[None]]:
+        return list(self._tasks)
 
     def _headers(self, message: Any) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
@@ -128,7 +139,7 @@ class Relay:
                     self._session_id = resp.headers["mcp-session-id"]
                 if resp.status_code == 202:
                     return
-                if resp.status_code >= 400:
+                if resp.status_code >= 300:  # redirects aren't followed: nothing useful in them
                     body = (await resp.aread()).decode(errors="replace")
                     self._error(request_id, _http_error(resp.status_code, body))
                     return
@@ -167,8 +178,11 @@ class Relay:
         self._write({"jsonrpc": "2.0", "id": request_id, "error": {"code": RELAY_ERROR, "message": text}})
 
     async def close(self) -> None:
-        for task in list(self._inflight.values()):
+        tasks = list(self._tasks)
+        for task in tasks:
             task.cancel()
+        if tasks:  # let them unwind before the client they stream from closes
+            await asyncio.gather(*tasks, return_exceptions=True)
         if self._session_id:  # end the 2025-11-25 session; the server forgets it anyway on restart
             try:
                 await self._http.delete(self.url, headers=self._headers({}), timeout=2.0)
@@ -213,8 +227,12 @@ def _stdin_lines(loop: asyncio.AbstractEventLoop, queue: asyncio.Queue[str | Non
     try:
         for line in stream:
             loop.call_soon_threadsafe(queue.put_nowait, line)
-    finally:
+    except RuntimeError:  # the loop closed under us (shutdown): nobody is reading any more
+        return
+    try:
         loop.call_soon_threadsafe(queue.put_nowait, None)
+    except RuntimeError:
+        pass
 
 
 async def run(
@@ -254,7 +272,7 @@ async def run(
                 continue
             relay.handle(message)
         # stdin closed: let answers already on their way reach the client, briefly.
-        pending = list(relay._inflight.values())
+        pending = relay.pending
         if pending:
             await asyncio.wait(pending, timeout=1.0)
     finally:

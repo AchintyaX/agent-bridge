@@ -87,7 +87,8 @@ The server runs under launchd, which **doesn't inherit your shell's environment*
 | Pi is a tested version (1.11 or newer 1.x) | Warning only |
 | At least one harness works (one is enough to start) | — |
 | `ANTHROPIC_API_KEY` set in your shell | Warning only: Bridge removes it from workers' environments so they use your plan, not API billing |
-| Server answers on `127.0.0.1:7878` | restart the server |
+| Server answers on `127.0.0.1:7878` and accepts the token (one started before a token change doesn't) | restart the server |
+| Token: no harness config, or backup of one, holds the Bridge token | `bridge setup`, which rotates it |
 | The `bridge` MCP entry is present in Claude Code, Cursor and (if installed) Pi; Pi's uses `"exposure": "direct"` and no task header | `bridge setup` |
 | The skill bundle is installed and matches the Bridge version (for Pi too, when installed) | `bridge setup` |
 

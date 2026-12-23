@@ -64,9 +64,11 @@ UNAUTHORIZED_BODY = {
 INSTRUCTIONS = (
     "Bridge delegates a coding task to another coding agent (Claude Code, Cursor or Pi) running "
     "headless in its own git worktree, then verifies the result itself and fast-forward merges "
-    "it into the target branch. Flow: submit_task -> call wait_task(task_id, since=<cursor from "
-    "the previous result>) until the state is terminal (succeeded, failed, cancelled, "
-    "needs_user); an unchanged task then costs one line. If a result starts with "
+    "it into the target branch. Flow: submit_task, then wait without polling: run the shell "
+    "command `bridge wait <task_id>` in the background (you're woken when it exits, with one line "
+    "and an exit code: 0 succeeded, 1 failed, 3 needs the user, 4 cancelled). If you can't run "
+    "background commands, run it in the foreground, or call wait_task(task_id, since=<cursor>) "
+    "until the state is terminal. If a result starts with "
     "'Task ... needs the user', relay that sentence to the user and do not retry on your own."
 )
 
@@ -168,28 +170,29 @@ class TokenSource:
             raise ValueError("token must not be empty")
         self._token = token
         self._path = path
-        self._stamp: tuple[int, int] | None = self._stat()
+        # None: the first call re-reads the file, in case it was rotated after `token` was read.
+        self._stamp: tuple[int, int, int] | None = None
 
-    def _stat(self) -> tuple[int, int] | None:
+    def _stat(self) -> tuple[int, int, int] | None:
         if self._path is None:
             return None
         try:
             st = self._path.stat()
         except OSError:
             return None
-        return (st.st_mtime_ns, st.st_size)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)  # a rotation is an atomic rename: new inode
 
     def __call__(self) -> str:
         if self._path is not None:
             stamp = self._stat()
             if stamp is not None and stamp != self._stamp:
-                self._stamp = stamp
                 try:
                     fresh = self._path.read_text().strip()
                 except OSError:
                     fresh = ""
-                if fresh:
+                if fresh:  # otherwise keep the old token and try again on the next call
                     self._token = fresh
+                    self._stamp = stamp
         return self._token
 
 
@@ -198,8 +201,8 @@ def as_token_source(token: str | TokenSource) -> TokenSource:
 
 
 class AuthMiddleware:
-    """Origin check (403), then auth (401) on /mcp: the bearer token, or a valid worker token on
-    its own (`is_worker`). Never accepts a session cookie. /health is open; /api/* and /ui/* go
+    """Origin check (403), then auth (401) on /mcp: the bearer token, or the worker token of an
+    unfinished task on its own (`is_worker`). Never accepts a session cookie. /health is open; /api/* and /ui/* go
     through bridge.api.DashboardGuard instead."""
 
     def __init__(
@@ -290,6 +293,12 @@ async def _guard[T](call: Awaitable[T] | Callable[[], T], task_id: str | None = 
 # ---------------------------------------------------------------- tools
 
 
+def _wait_command(task_id: str) -> str:
+    from bridge.waiting import wait_command
+
+    return wait_command(task_id)
+
+
 def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
     mcp = MCPServer(
         name="bridge",
@@ -308,8 +317,9 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
             "starts from where the user left off (current branch plus uncommitted files) unless "
             "base_branch is given, lets the worker commit there, runs your verification commands "
             "itself, and fast-forward merges into target_branch on success. Returns immediately "
-            "with a task_id and a cursor: then call wait_task(task_id, since=cursor) until the "
-            "state is terminal. "
+            "with a task_id, a wait_command and a cursor: run wait_command (`bridge wait "
+            "<task_id>`) as a background shell command to be woken when the task ends, or call "
+            "wait_task(task_id, since=cursor) until the state is terminal. "
             "Write a self-contained description: the worker has no access to this conversation."
         ),
     )
@@ -373,8 +383,11 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
             "state": str(task.state),
             "dashboard_url": dashboard_url,
             "cursor": cursor,
-            "next": f"Call wait_task(task_id={task.id!r}, since={cursor!r}) until the state is "
-            "terminal (succeeded, failed, cancelled or needs_user).",
+            "wait_command": _wait_command(task.id),
+            "next": "Run wait_command as a background shell command: you're woken when it exits, "
+            "with one line and an exit code (0 succeeded, 1 failed, 3 needs the user, 4 cancelled). "
+            "Without background commands, run it in the foreground, or call "
+            f"wait_task(task_id={task.id!r}, since={cursor!r}) until the state is terminal.",
         }
         return _dump(result, caller)
 
@@ -405,17 +418,31 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
         seen: tuple[str, dict[str, int], int] | None = None
         if since is not None:
             try:
-                seen = views.parse_cursor(since)
+                cursor_task, *rest = views.parse_cursor(since)
             except ValueError as e:
                 raise ToolError(str(e)) from e
+            if cursor_task is not None and cursor_task != task_id:
+                raise ToolError(
+                    f"since is a cursor for task {cursor_task}, not {task_id}: pass the cursor from "
+                    f"this task's last reply, or leave since out."
+                )
+            seen = (rest[0], rest[1], rest[2])
+            seen_fp = rest[3]
         timeout = min(max(float(timeout_s), 0.0), WAIT_CAP_S)
         task, entries = await _guard(service.wait(task_id, timeout, poll_docs=seen is None), task_id)
         if seen is None:
-            _, counts = await _guard(lambda: service.docs_since(task_id, {}), task_id)
+            counts = await _guard(lambda: service.wait_seen(task_id), task_id)
         else:
             entries, counts = await _guard(lambda: service.docs_since(task_id, seen[1]), task_id)
-            unchanged = not entries and str(task.state) == seen[0] and len(task.warnings) == seen[2]
-            if unchanged and view == "status":
+            unchanged = (
+                not entries
+                and str(task.state) == seen[0]
+                and len(task.warnings) == seen[2]
+                and seen_fp in (None, views.fingerprint(task))
+            )
+            # A finished task gets its full status every time: "keep waiting" would loop forever,
+            # and a needs_user reply must open with the sentence for the user.
+            if unchanged and view == "status" and not task.state.terminal:
                 return views.unchanged_line(task, views.make_cursor(task, counts))
         return _task_text(task, None, _caller_token(ctx), view=view, entries=entries, counts=counts)
 
@@ -439,8 +466,9 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
     @tool(
         structured_output=False,
         description=(
-            "List delegated tasks, newest first: every active task plus the `limit` most recent "
-            "finished ones, or only tasks in one state (newest `limit`)."
+            "List delegated tasks: every active task, then the `limit` most recent finished ones "
+            "(each group newest first). With `state`: tasks in that state, newest first (all of "
+            "them for an active state; the newest `limit` for a finished one)."
         ),
     )
     async def list_tasks(
@@ -453,15 +481,19 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
             | None,
             Field(description="Only tasks in this state."),
         ] = None,
-        limit: Annotated[int, Field(description="How many finished tasks (or tasks in `state`) to list.")] = 10,
+        limit: Annotated[
+            int, Field(description="How many finished tasks (or tasks in `state`) to list; 0 = active tasks only.")
+        ] = 10,
     ) -> str:
         _refuse_worker(service, ctx, "list_tasks")
-        limit = max(1, min(int(limit), 200))
-        if state:
-            tasks = await _guard(lambda: service.list(TaskState(state), limit=limit))
+        limit = max(0, min(int(limit), 200))
+        if state and not TaskState(state).terminal:  # active: all of them, like the default view
+            tasks = await _guard(lambda: service.list(TaskState(state)))
+        elif state:
+            tasks = await _guard(lambda: service.list(TaskState(state), limit=limit)) if limit else []
         else:
             active = await _guard(lambda: service.list(terminal=False))
-            finished = await _guard(lambda: service.list(terminal=True, limit=limit))
+            finished = await _guard(lambda: service.list(terminal=True, limit=limit)) if limit else []
             tasks = [*active, *finished]
         return _dump({"tasks": [views.list_row(t) for t in tasks]}, _caller_token(ctx))
 
@@ -573,7 +605,7 @@ def build_app(
     ]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.dashboard = dashboard
-    app.add_middleware(AuthMiddleware, token=token, is_worker=service.is_worker_token)
+    app.add_middleware(AuthMiddleware, token=token, is_worker=service.is_active_worker_token)
     app.add_middleware(api.DashboardGuard, dashboard=dashboard)
     return app
 

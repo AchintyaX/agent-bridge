@@ -175,10 +175,10 @@ def _step_rotate(s: _Steps, exposed: list[Path], forced: bool) -> None:
         return
     if exposed:
         where = ", ".join(str(f) for f in exposed)
-        s.ok(f"rotated the Bridge token: the old one was stored in {where} (and any backups of it)")
+        s.ok(f"rotated the Bridge token: the old one was stored in {where}")
+        print("     Restart open Claude Code, Cursor and Pi sessions so they reconnect through `bridge mcp`.")
     else:
-        s.ok("rotated the Bridge token")
-    print("     Restart open Claude Code, Cursor and Pi sessions so they reconnect through `bridge mcp`.")
+        s.ok("rotated the Bridge token (open sessions pick it up on their next call)")
 
 
 def _step_home(s: _Steps) -> str | None:

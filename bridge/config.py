@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+import urllib.request
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -90,6 +91,23 @@ def _check(name: str, type_str: str, value: Any) -> Any:
         if not isinstance(value, dict):
             raise bad("a table")
     return value
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        return None  # urllib then raises HTTPError with the 3xx status
+
+
+def local_opener() -> urllib.request.OpenerDirector:
+    """urllib opener for the local Bridge server: no proxies (HTTP(S)_PROXY or system ones) and no
+    redirects, so a request carrying the bearer token goes to that server and nowhere else."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def local_base_url(host: str, port: int) -> str:
+    """http://<host>:<port> for a loopback host from the config (IPv6 in brackets)."""
+    h = host.strip().removeprefix("[").removesuffix("]")
+    return f"http://[{h}]:{port}" if ":" in h else f"http://{h}:{port}"
 
 
 def load_config(path: Path | None = None) -> Config:

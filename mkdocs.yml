@@ -71,6 +71,7 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Installation: installation.md
+  - Commands: commands.md
   - Concepts: concepts.md
   - Architecture: architecture.md
   - Task spec: task-spec.md

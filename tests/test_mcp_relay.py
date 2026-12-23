@@ -125,6 +125,7 @@ async def test_sse_response_messages_are_each_written() -> None:
         (401, {"error": "invalid Bridge token"}, "bridge setup"),
         (404, {"error": "session"}, "server restarted"),
         (500, {"error": "boom"}, "HTTP 500: boom"),
+        (307, {"error": "moved"}, "HTTP 307"),  # not followed, but still answered
         (400, {"jsonrpc": "2.0", "error": {"code": -32602, "message": "missing _meta"}}, "HTTP 400: missing _meta"),
     ],
 )
@@ -177,6 +178,33 @@ async def test_cancelled_notification_cancels_the_request() -> None:
     assert out == []
 
 
+async def test_close_waits_for_notifications_and_reused_ids_stay_tracked() -> None:
+    release = asyncio.Event()
+    seen: list[Any] = []
+
+    class Gate(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            body = json.loads(request.content)
+            seen.append(body.get("id", body.get("method")))
+            if body.get("id") == 1 and len(seen) == 1:
+                await release.wait()  # the first request with id 1 finishes late
+            return httpx2.Response(202)
+
+    out: list[dict[str, Any]] = []
+    relay = mcp_relay.Relay(URL, token=lambda: "tok", worker_token=None, write=out.append, transport=Gate())
+    first = relay.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    note = relay.handle({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    await asyncio.sleep(0.05)
+    assert note in relay.pending or note.done()  # notifications are tracked too
+    second = relay.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})  # id reused
+    await asyncio.sleep(0.05)
+    release.set()
+    await first
+    assert relay._inflight.get(1) is second or second.done()  # the late finisher didn't drop it
+    await relay.close()
+    assert relay.pending == [] and first.done() and second.done() and note.done()
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [(None, None), ("", None), ("  ", None), ("${env:BRIDGE_TASK_TOKEN}", None), ("${BRIDGE_TASK_TOKEN:-}", None),
@@ -185,6 +213,33 @@ async def test_cancelled_notification_cancels_the_request() -> None:
 def test_worker_token_from_env(value: str | None, expected: str | None) -> None:
     env = {} if value is None else {"BRIDGE_TASK_TOKEN": value}
     assert mcp_relay.worker_token_from_env(env) == expected
+
+
+async def test_run_answers_bad_json_skips_blank_lines_and_drains_at_eof(tmp_path: Path, monkeypatch) -> None:
+    import io
+
+    seen: list[Any] = []
+
+    class Rec(httpx2.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            seen.append(json.loads(request.content).get("method"))
+            await asyncio.sleep(0.05)  # still in flight when stdin closes
+            return httpx2.Response(202)
+
+    real_init = mcp_relay.Relay.__init__
+
+    def init(self, *a, **k):
+        k["transport"] = Rec()
+        real_init(self, *a, **k)
+
+    monkeypatch.setattr(mcp_relay.Relay, "__init__", init)
+    (tmp_path / "token").write_text("s3cret-bearer\n")
+    stdin = io.StringIO('not json\n\n   \n{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    stdout = io.StringIO()
+    assert await mcp_relay.run(URL, tmp_path / "token", stdin=stdin, stdout=stdout, env={}) == 0
+    (line,) = stdout.getvalue().splitlines()  # one answer: the parse error; blank lines ignored
+    assert json.loads(line)["error"]["code"] == -32700
+    assert seen == ["notifications/initialized"]  # forwarded before the relay closed
 
 
 def test_read_token(tmp_path: Path) -> None:

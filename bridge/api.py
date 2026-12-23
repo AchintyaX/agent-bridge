@@ -49,6 +49,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from bridge import paths
 from bridge.adapters import get_adapter
+from bridge.config import local_base_url
 from bridge.docswatch import DOCS_FILES, DocsWatcher
 from bridge.models import DocsEntry, Harness, Task, TaskState, WorkerEvent
 from bridge.runner import needs_user_sentence
@@ -125,11 +126,6 @@ def iso(ts: float) -> str:
     """Epoch seconds -> ISO-8601 UTC with milliseconds, e.g. 2026-12-22T10:00:00.123Z."""
     return datetime.fromtimestamp(ts, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
-
-def local_base_url(host: str, port: int) -> str:
-    """http://<host>:<port> for a loopback host from the config (IPv6 in brackets)."""
-    h = host.strip().removeprefix("[").removesuffix("]")
-    return f"http://[{h}]:{port}" if ":" in h else f"http://{h}:{port}"
 
 
 def session_cookie_name(port: int) -> str:

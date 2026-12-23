@@ -24,7 +24,7 @@
 
 | Tool | Input | Returns |
 |---|---|---|
-| `submit_task` | the [task spec](task-spec.md): `harness`, `description`, `success_criteria`, `verification`, `repo_path`, and optionally `base_branch`, `target_branch`, `docs_path`, `model`, `timeout_s` | `task_id`, `state`, a `cursor` and a `next` hint, immediately |
+| `submit_task` | the [task spec](task-spec.md): `harness`, `description`, `success_criteria`, `verification`, `repo_path`, and optionally `base_branch`, `target_branch`, `docs_path`, `model`, `timeout_s` | `task_id`, `state`, a `wait_command` (the [`bridge wait`](commands.md#bridge-wait) command for this task), a `cursor` and a `next` hint, immediately |
 | `wait_task` | `task_id`, `timeout_s` (default 45, capped at 50), `since` (the previous `cursor`), `view` (default `status`) | a short status: `state`, `elapsed`, `error`, `warnings`, a `verification` summary (only failing checks in detail), the titles of new docs entries (`new_entries`) and a new `cursor`. With `since`, an unchanged task gets a one-line answer. A long poll that returns well inside clients' tool-call time limits |
 | `get_task` | `task_id`, `view` (default `report`) | `report`: state, repo, branch, worktree, docs folder, the full `error` and `verification_report`, `warnings`, `merged_commit`. `status` is the short form; `full` adds the task `spec`. Doesn't block |
 | `list_tasks` | `state` (optional), `limit` (default 10) | every active task plus the `limit` most recent finished ones (or the newest `limit` in `state`), one short row each |
@@ -34,7 +34,7 @@
 
 Workers (callers that send a valid per-task token) may call only `report_issue` and the read-only tools `get_task`, `wait_task` and `read_task_docs` on their own task. Bridge refuses everything else from a worker: `submit_task`, `list_tasks`, `cancel_task`, and reads of other tasks. See [Safety](safety.md#what-workers-can-call) for what this guard does and doesn't protect against.
 
-A caller submits, then calls `wait_task` with the last `cursor` until the task reaches a terminal state. The [skills](skills.md) teach agents this loop.
+A caller submits, then waits. The cheapest way is the [`bridge wait`](commands.md#bridge-wait) shell command run in the background: Claude Code and the Cursor CLI wake the agent when a background command exits, so the agent spends nothing while the task runs. Callers that can't do that call `wait_task` with the last `cursor` until the task reaches a terminal state. The [skills](skills.md) teach agents both.
 
 ### Why the replies are short
 
