@@ -178,7 +178,7 @@ async def test_health_needs_no_auth(base_url: str) -> None:
     async with httpx2.AsyncClient() as http:
         r = await http.get(f"{base_url}/health")
     assert r.status_code == 200
-    assert r.json()["ok"] is True and r.json()["version"]
+    assert r.json()["ok"] is True and r.json()["version"] and r.json()["build"]
 
 
 @pytest.mark.parametrize("auth", [None, "Bearer wrong", f"Basic {TOKEN}"])

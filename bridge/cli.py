@@ -1,4 +1,5 @@
-"""`bridge` command: setup, doctor, uninstall, serve, mcp, wait, status, tui, open, version."""
+"""`bridge` command: setup, update, doctor, uninstall, serve, mcp, wait, status, state-update, tui, open,
+version."""
 
 from __future__ import annotations
 
@@ -9,8 +10,6 @@ import urllib.error
 import urllib.request
 import webbrowser
 from collections.abc import Sequence
-
-import bridge
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -50,6 +49,15 @@ def _build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=7200.0, help="give up after this many seconds (default 7200; 0 = never)"
     )
     wp.add_argument("--json", action="store_true", help="print a JSON object instead of a line")
+    up = sub.add_parser(
+        "update",
+        help="install the newest agent-bridge, re-run setup, restart the server when idle",
+        description=(
+            "Upgrade the uv tool install of agent-bridge, re-run `bridge setup` with it (which ends with "
+            "`bridge doctor`), and restart the server onto the new build if no task is unfinished."
+        ),
+    )
+    up.add_argument("--force", action="store_true", help="restart the server even if tasks are running (fails them)")
     su = sub.add_parser(
         "state-update",
         help="finish a task whose worker is stuck: verify and merge its work, or end it",
@@ -198,6 +206,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return waiting.main(
                 args.task_id, until=args.until, after=args.after, timeout_s=args.timeout, as_json=args.json
             )
+        case "update":
+            from bridge import update
+
+            return update.main(force=args.force)
         case "state-update":
             from bridge import state_update
 
@@ -213,7 +225,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         case "open":
             return _open(args.task_id)
         case "version":
-            print(f"agent-bridge {bridge.__version__}")
+            from bridge import version
+
+            print(f"agent-bridge {version.current().label}")
             return 0
     parser.print_help()
     return 2

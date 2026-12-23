@@ -81,7 +81,7 @@ flowchart TB
 | Verifier | `bridge/verifier.py` | Runs the spec's verification commands in the worktree, under the same sandbox, with a time limit. |
 | Git flow | `bridge/gitflow.py` | Snapshot, worktree, rebase check, fast-forward merge, cleanup. Never pushes. |
 | Dashboard API and dashboards | `bridge/api.py`, `bridge/tui/`, `bridge/web/` | The `/api` routes behind the dashboards and the CLI: read-only views, cancel and state-update, and one server-sent events (SSE) stream of task changes. |
-| CLI | `bridge/cli.py`, `bridge/waiting.py`, `bridge/status.py`, `bridge/state_update.py` | `bridge wait` follows the SSE stream until a task needs its caller. `bridge state-update` asks the server to finish a stuck task. `bridge status` reads the task database and docs files directly and changes nothing, so it works with the server down. |
+| CLI | `bridge/cli.py`, `bridge/waiting.py`, `bridge/status.py`, `bridge/state_update.py`, `bridge/update.py` | `bridge wait` follows the SSE stream until a task needs its caller. `bridge state-update` asks the server to finish a stuck task. `bridge status` reads the task database and docs files directly and changes nothing, so it works with the server down. `bridge update` upgrades the uv tool install, re-runs setup and restarts the server onto the new build (told apart by git commit, reported on `/health`) only when no task is unfinished. |
 
 ## A task from start to finish
 

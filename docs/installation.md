@@ -103,8 +103,17 @@ The `bridge-delegate` skill tells your agent how to write the task, submit it an
 ## Upgrade
 
 ```bash
+bridge update
+```
+
+It upgrades the uv tool install, re-runs `bridge setup` with the new version (refreshing the skills and MCP entries, then running `bridge doctor`), and restarts the server onto it, but only when no task is unfinished, because a restart fails running tasks. If tasks are running it says so: run `bridge update` again once they're done, or `bridge update --force`. Then restart open Claude Code, Cursor and Pi sessions so they load the new skills. See [`bridge update`](commands.md#bridge-update).
+
+If `bridge update` answers `invalid choice: 'update'`, your install predates it. Upgrade that once by hand, with no task running:
+
+```bash
 uv tool upgrade agent-bridge
-bridge setup   # re-run so the installed skills match the new version
+bridge setup
+launchctl kickstart -k gui/$(id -u)/io.github.achintyax.agent-bridge   # restart the server onto the new code
 ```
 
 ## Uninstall

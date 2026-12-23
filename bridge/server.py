@@ -42,7 +42,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from bridge import __version__, paths, views
+from bridge import __version__, paths, version, views
 from bridge.config import Config
 from bridge.models import DocsEntry, Task, TaskSpec, TaskState
 from bridge.runner import SubmitError, TaskService, needs_user_sentence
@@ -585,8 +585,10 @@ def build_app(
     # The SDK adds its own Host/Origin (DNS rebinding) check for a 127.0.0.1 host.
     mcp_app = mcp.streamable_http_app(streamable_http_path="/mcp", host="127.0.0.1")
 
+    build = version.current().id  # now: an upgrade rewrites the metadata under a running server
+
     async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"ok": True, "version": __version__})
+        return JSONResponse({"ok": True, "version": __version__, "build": build})
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:

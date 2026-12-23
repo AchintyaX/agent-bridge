@@ -19,7 +19,7 @@ uv tool install git+https://github.com/AchintyaX/agent-bridge.git
 bridge setup
 ```
 
-`bridge setup` starts the server in the background (on `127.0.0.1`), registers it as an MCP server in each agent it finds (Claude Code, Cursor, Pi), installs the skills that teach them how to delegate, and runs `bridge doctor` to check everything. See [Installation](https://achintyax.github.io/agent-bridge/installation/).
+`bridge setup` starts the server in the background (on `127.0.0.1`), registers it as an MCP server in each agent it finds (Claude Code, Cursor, Pi), installs the skills that teach them how to delegate, and runs `bridge doctor` to check everything. See [Installation](https://achintyax.github.io/agent-bridge/installation/). Later, `bridge update` brings it up to date.
 
 ## Use it
 

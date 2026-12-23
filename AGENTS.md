@@ -25,7 +25,7 @@ v0.1, Python 3.12+ managed with `uv` (package `agent-bridge`, command `bridge`).
 - All tests: `uv run --frozen pytest -q`; one test: `uv run --frozen pytest tests/test_x.py::test_name -q`
 - Lint: `uvx ruff check bridge tests`
 - Docs preview: `uv run --frozen --group docs mkdocs serve` (CI runs `mkdocs build --strict`)
-- Run: `bridge serve` (foreground server), `bridge setup` (launchd agent, MCP entries, skills), `bridge doctor`, `bridge status`, `bridge tui`, `bridge open`
+- Run: `bridge serve` (foreground server), `bridge setup` (launchd agent, MCP entries, skills), `bridge update` (upgrade the uv tool install, re-run setup, restart the server when idle), `bridge doctor`, `bridge status`, `bridge wait <id>`, `bridge state-update <id>`, `bridge tui`, `bridge open`. All are described in `docs/commands.md`
 
 This is a public GitHub repo (`AchintyaX/agent-bridge`) with docs on GitHub Pages (mkdocs-material under `docs/`, deployed by `.github/workflows/docs.yml`). Private research notes (e.g. `spec-docs.md`) may exist in a local checkout: they are git-ignored, never committed, and their internal names, URLs and repo names must never be copied into public files. `bridge setup` installs Bridge's skill bundle into `~/.claude/skills/`, which Claude Code and Cursor read, and into `~/.pi/agent/skills/` when Pi is installed. v1 builds only the v1 must-have checks (M1–M13); don't build the deferred ones until asked.
 

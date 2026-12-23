@@ -4,7 +4,8 @@ Everything Bridge does goes through one command, `bridge`. Most of it runs on it
 
 | Command | When to use it |
 |---|---|
-| [`bridge setup`](#bridge-setup) | Once after installing, and after every upgrade. Safe to re-run |
+| [`bridge setup`](#bridge-setup) | Once after installing. Safe to re-run |
+| [`bridge update`](#bridge-update) | Get the newest Bridge: upgrade, refresh setup, restart the server when it's idle |
 | [`bridge doctor`](#bridge-doctor) | Something doesn't work: it checks every piece and says how to fix what's wrong |
 | [`bridge wait <task-id>`](#bridge-wait) | Right after delegating: the agent runs it in the background and is woken when the task needs it |
 | [`bridge status`](#bridge-status) | What's running, what just finished, and is anything stuck? |
@@ -22,6 +23,32 @@ Installs or refreshes everything: the home folder, the background server, the `b
 |---|---|
 | `--no-start` | Write the launchd agent but don't start the server |
 | `--rotate-token` | Replace the Bridge token with a new one. The server and every open session pick it up on their next request |
+
+## bridge update
+
+```bash
+bridge update [--force]
+```
+
+Brings Bridge up to date in one go:
+
+1. `uv tool upgrade agent-bridge`. It works on the uv tool install, whichever `bridge` you run it from.
+2. `bridge setup` with the new version: skills, MCP entries and the launchd agent, then `bridge doctor`.
+3. Restarts the server onto the new version (`launchctl kickstart -k`) and waits until it answers with it. Only when it runs an older build **and no task is unfinished**: a restart fails running tasks. Otherwise it names the tasks and leaves the server alone. Run `bridge update` again when `bridge status` shows none running (with nothing new to install, it only restarts the server), or pass `--force` to restart now.
+
+```text
+Upgrading agent-bridge (installed: 0.1.0 @ 7f2018c24d)...
+agent-bridge 0.1.0 @ 7f2018c24d -> 0.1.0 @ e73d828a1b
+...
+Server: restarted; it runs 0.1.0 @ e73d828a1b.
+Restart open Claude Code, Cursor and Pi sessions to pick up the refreshed skills.
+```
+
+Builds are told apart by the git commit they were installed from (`bridge version` prints it; the server reports it on `/health`). It exits `0` when everything is current or the restart is only waiting on running tasks, and `1` when the upgrade, setup, doctor or the restart failed.
+
+| Option | Effect |
+|---|---|
+| `--force` | Restart the server even if tasks are unfinished. They end as `failed` / `crashed`; their worktrees and branches are kept |
 
 ## bridge doctor
 
