@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 import urllib.error
 import urllib.request
 import webbrowser
@@ -51,53 +50,23 @@ def _build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=7200.0, help="give up after this many seconds (default 7200; 0 = never)"
     )
     wp.add_argument("--json", action="store_true", help="print a JSON object instead of a line")
-    st = sub.add_parser("status", help="list tasks")
-    st.add_argument("--all", action="store_true", help="include finished tasks")
+    st = sub.add_parser(
+        "status",
+        help="what's running, what just finished, and which task looks stuck",
+        description=(
+            "Running tasks with their latest activity, plus tasks that finished recently. A running "
+            "task with no worker output or progress entry for 10 minutes is flagged as possibly stuck."
+        ),
+    )
+    st.add_argument("--all", action="store_true", help="list every finished task, not just recent ones")
+    st.add_argument("--since", help="how far back 'recently finished' goes: 90s, 10m (default), 2h, 1d")
+    st.add_argument("--json", action="store_true", help="print JSON (for scripts and agents)")
     tp = sub.add_parser("tui", help="open the terminal dashboard (needs the server running)")
     tp.add_argument("--all", action="store_true", help="include finished tasks")
     op = sub.add_parser("open", help="open the web dashboard in your browser, signed in")
     op.add_argument("task_id", nargs="?", help="go straight to this task")
     sub.add_parser("version", help="print the version")
     return p
-
-
-def _age(seconds: float) -> str:
-    s = max(0, int(seconds))
-    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
-        if s >= size:
-            return f"{s // size}{unit}"
-    return f"{s}s"
-
-
-def _short(text: str, width: int = 60) -> str:
-    line = " ".join(text.split())
-    return line if len(line) <= width else line[: width - 1] + "…"
-
-
-def _status(show_all: bool) -> int:
-    from bridge import paths
-    from bridge.store import TaskStore
-
-    db = paths.db_file()
-    if not db.exists():
-        print("no tasks yet")
-        return 0
-    tasks = TaskStore(db).list()
-    if not show_all:
-        tasks = [t for t in tasks if not t.state.terminal]
-    if not tasks:
-        print("no active tasks" + ("" if show_all else " (use --all to include finished ones)"))
-        return 0
-    now = time.time()
-    rows = [
-        (t.id, str(t.spec.harness), str(t.state), _age(now - t.created_at), _short(t.spec.description))
-        for t in tasks
-    ]
-    header = ("ID", "HARNESS", "STATE", "AGE", "DESCRIPTION")
-    widths = [max(len(r[i]) for r in [header, *rows]) for i in range(4)]
-    for r in [header, *rows]:
-        print("  ".join(c.ljust(w) for c, w in zip(r[:4], widths, strict=True)) + "  " + r[4])
-    return 0
 
 
 def local_opener() -> urllib.request.OpenerDirector:
@@ -211,7 +180,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.task_id, until=args.until, after=args.after, timeout_s=args.timeout, as_json=args.json
             )
         case "status":
-            return _status(args.all)
+            from bridge import status
+
+            return status.main(show_all=args.all, since=args.since, as_json=args.json)
         case "tui":
             return _tui(args.all)
         case "open":

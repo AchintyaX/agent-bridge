@@ -7,7 +7,7 @@ Everything Bridge does goes through one command, `bridge`. Most of it runs on it
 | [`bridge setup`](#bridge-setup) | Once after installing, and after every upgrade. Safe to re-run |
 | [`bridge doctor`](#bridge-doctor) | Something doesn't work: it checks every piece and says how to fix what's wrong |
 | [`bridge wait <task-id>`](#bridge-wait) | Right after delegating: the agent runs it in the background and is woken when the task needs it |
-| [`bridge status`](#bridge-status) | What's running? |
+| [`bridge status`](#bridge-status) | What's running, what just finished, and is anything stuck? |
 | [`bridge tui`](#dashboards) / [`bridge open`](#dashboards) | Watch tasks live in the terminal or the browser |
 | [`bridge uninstall`](#bridge-uninstall) | Remove Bridge's server, MCP entries and skills |
 
@@ -63,10 +63,34 @@ Options:
 ## bridge status
 
 ```bash
-bridge status [--all]
+bridge status [--since DURATION] [--all] [--json]
 ```
 
-Lists active tasks: id, harness, state, age and description. `--all` includes finished ones.
+Shows every running task and every task that finished in the last 10 minutes:
+
+```text
+Running (1)
+  ID          HARNESS  STATE    AGE  ACTIVE   LATEST
+  t-1ba5c3e0  cursor   running  25m  16m ago  CHANGELOG — Tests written
+  ! t-1ba5c3e0: no worker output or progress entry for 16m; it may be stuck. Look at it with `bridge open t-1ba5c3e0` (you can cancel it there).
+
+Finished in the last 10m (2)
+  ID          HARNESS  STATE      ENDED   RESULT
+  t-ffa827c6  pi       succeeded  4m ago  merged 504562aca9 into main
+  t-44afd8ad  cursor   failed     9m ago  verification_failed: Verification failed: 1 of 12 commands failed
+```
+
+- **ACTIVE** is how long ago the worker last did anything: wrote output (a message or a tool call), added a docs entry, or changed state. **LATEST** is its newest `CHANGELOG.md` / `DECISIONS.md` entry.
+- **The stuck hint (`!`)** appears for a running task when nothing has happened for 10 minutes, or when its last `CHANGELOG.md` entry is `BLOCKED` but the task hasn't stopped. A quiet worker isn't always stuck: a long test run or a slow model can be silent that long. So look before you cancel.
+- **RESULT** is the merged commit for a success and the error for a failure. A task that needs you also gets a `→` line with what to do.
+
+| Option | Effect |
+|---|---|
+| `--since 30m` | How far back "finished" goes: `90s`, `10m` (default), `2h`, `1d` |
+| `--all` | Every finished task, however old |
+| `--json` | `{"now", "since_s", "active": [...], "finished": [...]}` for scripts and agents; each running task has `last_activity`, `last_entry` and, when it looks stuck, `stuck` |
+
+It reads Bridge's task database and files directly, so it works even when the server is down, and it never changes a task.
 
 ## Dashboards
 

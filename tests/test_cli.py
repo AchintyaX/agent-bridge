@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-import time
-from types import SimpleNamespace
-
 import pytest
 
 import bridge
 from bridge import cli, config, doctor, install, server
-from bridge import store as store_mod
-from bridge.models import Harness, Task, TaskSpec, TaskState
 
 
 @pytest.fixture
@@ -59,54 +54,3 @@ def test_serve(monkeypatch):
     monkeypatch.setattr(server, "serve", lambda c: seen.append(c))
     assert cli.main(["serve"]) == 0
     assert seen == [cfg]
-
-
-def _task(tid: str, state: TaskState, desc: str, age_s: float) -> Task:
-    spec = TaskSpec(
-        harness=Harness.CURSOR,
-        description=desc,
-        success_criteria=["x"],
-        verification=["true"],
-        repo_path="/tmp",
-    )
-    return Task(id=tid, spec=spec, state=state, created_at=time.time() - age_s)
-
-
-@pytest.fixture
-def fake_store(bridge_home, monkeypatch):
-    tasks = [
-        _task("t-run", TaskState.RUNNING, "Add a flag\nsecond line " + "x" * 100, 125),
-        _task("t-done", TaskState.SUCCEEDED, "Old work", 7200),
-    ]
-    opened = []
-
-    class FakeStore:
-        def __init__(self, path):
-            opened.append(path)
-
-        def list(self, state=None):
-            return list(tasks)
-
-    monkeypatch.setattr(store_mod, "TaskStore", FakeStore)
-    (bridge_home / "bridge.db").write_bytes(b"")
-    return SimpleNamespace(opened=opened)
-
-
-def test_status_active_only(fake_store, bridge_home, capsys):
-    assert cli.main(["status"]) == 0
-    out = capsys.readouterr().out
-    assert fake_store.opened == [bridge_home / "bridge.db"]
-    assert "t-run" in out and "cursor" in out and "running" in out and "2m" in out
-    assert "Add a flag second line" in out and "…" in out
-    assert "t-done" not in out
-
-
-def test_status_all(fake_store, capsys):
-    assert cli.main(["status", "--all"]) == 0
-    out = capsys.readouterr().out
-    assert "t-done" in out and "succeeded" in out and "2h" in out
-
-
-def test_status_without_db(bridge_home, capsys):
-    assert cli.main(["status"]) == 0
-    assert "no tasks" in capsys.readouterr().out

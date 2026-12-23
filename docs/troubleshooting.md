@@ -43,4 +43,6 @@ A `failed` task was tried and didn't make it. Nothing was merged. Fix the cause 
 
 **A Pi worker's tool call says `Bridge: … blocked`.** Bridge's guard stopped it (see [Safety](safety.md#default-prod-protection)). The worker sees the reason and carries on without that action. The reason names the rule that matched. The guard enforces Bridge's built-in deny list plus `cursor_deny` from `~/.bridge/config.toml`; if a `cursor_deny` pattern blocks something you need, change it there. Otherwise rephrase the task so the action isn't needed.
 
+**A task seems stuck.** Run `bridge status`: it flags a running task whose worker has written no output and no docs entry for 10 minutes. Look at its activity feed with `bridge open <task-id>` before deciding: a long test run or a slow model can be quiet that long, while a worker waiting on something that never comes (a prompt it can't answer, a hung command) stays quiet until its `timeout_s`. Cancel it from the dashboard if it's really stuck.
+
 **Server not answering on `127.0.0.1:7878`.** `bridge doctor` prints how to restart it. If another program uses port 7878, change `port` in `~/.bridge/config.toml` and re-run `bridge setup` so every MCP entry points at the new port.
