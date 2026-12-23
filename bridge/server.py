@@ -11,6 +11,9 @@ their own task (get_task, wait_task, read_task_docs); everything else is refused
 request also carries the bearer token.
 Tools: submit_task, wait_task (timeout capped at 50 s), get_task, list_tasks, cancel_task,
 read_task_docs, report_issue (workers only). needs_user results open with needs_user_sentence().
+Task results come in three views (bridge.views): status (wait_task's default), report (get_task's
+default) and full (with the spec). A `cursor` in each result, passed back as `since`, makes an
+unchanged task a one-line answer.
 The server binds to loopback only (serve() refuses any other host).
 
 One endpoint (`/mcp`) serves both protocol generations: the stateless 2026-07-28 protocol
@@ -39,9 +42,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from bridge import __version__, paths
+from bridge import __version__, paths, views
 from bridge.config import Config
-from bridge.models import Task, TaskSpec, TaskState
+from bridge.models import DocsEntry, Task, TaskSpec, TaskState
 from bridge.runner import SubmitError, TaskService, needs_user_sentence
 
 WAIT_DEFAULT_S = 45.0
@@ -61,8 +64,9 @@ UNAUTHORIZED_BODY = {
 INSTRUCTIONS = (
     "Bridge delegates a coding task to another coding agent (Claude Code, Cursor or Pi) running "
     "headless in its own git worktree, then verifies the result itself and fast-forward merges "
-    "it into the target branch. Flow: submit_task -> call wait_task in a loop until the state "
-    "is terminal (succeeded, failed, cancelled, needs_user). If a result starts with "
+    "it into the target branch. Flow: submit_task -> call wait_task(task_id, since=<cursor from "
+    "the previous result>) until the state is terminal (succeeded, failed, cancelled, "
+    "needs_user); an unchanged task then costs one line. If a result starts with "
     "'Task ... needs the user', relay that sentence to the user and do not retry on your own."
 )
 
@@ -247,21 +251,28 @@ def _dump(obj: Any, secret: str | None = None) -> str:
     return json.dumps(_scrub(obj, secret), indent=2, default=str)
 
 
-def _task_text(task: Task, extra: dict[str, Any] | None = None, secret: str | None = None) -> str:
-    """JSON of the task; a needs_user task opens with the sentence to relay to the user."""
-    body = _dump({**task.to_dict(), **(extra or {})}, secret)
+def _task_text(
+    task: Task,
+    extra: dict[str, Any] | None = None,
+    secret: str | None = None,
+    *,
+    view: views.View = "full",
+    entries: list[DocsEntry] | None = None,
+    counts: dict[str, int] | None = None,
+) -> str:
+    """JSON of the task in the given view; a needs_user task opens with the sentence to relay to
+    the user."""
+    data = views.task_view(task, view, entries=entries, counts=counts)
+    body = _dump({**data, **(extra or {})}, secret)
     if task.state == TaskState.NEEDS_USER:
         return f"{needs_user_sentence(task)}\n\n{body}"
     return body
 
 
-def _poll_hint(task: Task) -> dict[str, str]:
-    if task.state.terminal:
-        return {}
-    return {
-        "next": f"Task is {task.state}. Call wait_task(task_id={task.id!r}) again to keep "
-        "waiting; each call blocks for at most 50 seconds."
-    }
+ViewArg = Annotated[
+    Literal["status", "report", "full"],
+    Field(description="status: compact; report: plus paths and the full verification report; full: plus the spec."),
+]
 
 
 async def _guard[T](call: Awaitable[T] | Callable[[], T], task_id: str | None = None) -> T:
@@ -297,7 +308,8 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
             "starts from where the user left off (current branch plus uncommitted files) unless "
             "base_branch is given, lets the worker commit there, runs your verification commands "
             "itself, and fast-forward merges into target_branch on success. Returns immediately "
-            "with a task_id: then call wait_task(task_id) in a loop until the state is terminal. "
+            "with a task_id and a cursor: then call wait_task(task_id, since=cursor) until the "
+            "state is terminal. "
             "Write a self-contained description: the worker has no access to this conversation."
         ),
     )
@@ -352,25 +364,30 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
             raise ToolError(f"Invalid task spec: {e}") from e
         task = await _guard(service.submit(spec, caller_token=caller))
         dashboard_url = f"{dashboard_base}/ui/#/tasks/{task.id}"
+        _, counts = await _guard(lambda: service.docs_since(task.id, {}), task.id)
         if task.state == TaskState.NEEDS_USER:  # preflight found something only the user can fix
-            return _task_text(task, {"task_id": task.id, "dashboard_url": dashboard_url}, caller)
+            return _task_text(task, {"dashboard_url": dashboard_url}, caller, view="status", counts=counts)
+        cursor = views.make_cursor(task, counts)
         result = {
             "task_id": task.id,
             "state": str(task.state),
             "dashboard_url": dashboard_url,
-            "next": f"Call wait_task(task_id={task.id!r}) repeatedly until the state is terminal "
-            "(succeeded, failed, cancelled or needs_user).",
+            "cursor": cursor,
+            "next": f"Call wait_task(task_id={task.id!r}, since={cursor!r}) until the state is "
+            "terminal (succeeded, failed, cancelled or needs_user).",
         }
         return _dump(result, caller)
 
     @tool(
         structured_output=False,
         description=(
-            "Wait for a delegated task to change: blocks until the task reaches a terminal state "
-            "or timeout_s passes (default 45, capped at 50 seconds), then returns its state and "
-            "the DECISIONS/CHANGELOG entries the worker added since your previous wait_task call. "
-            "Call it in a loop until the state is succeeded, failed, cancelled or needs_user. "
-            "For needs_user, relay the opening sentence to the user and do not resubmit by yourself."
+            "Wait for a delegated task: blocks until the task reaches a terminal state or "
+            "timeout_s passes (default 45, capped at 50 seconds), then returns a compact status: "
+            "state, error, warnings, a verification summary, the titles of DECISIONS/CHANGELOG "
+            "entries added since `since`, and a new `cursor`. Pass the previous result's cursor "
+            "as `since`; if nothing changed, the answer is one line. Repeat until the state is "
+            "succeeded, failed, cancelled or needs_user. For needs_user, relay the opening "
+            "sentence to the user and do not resubmit by yourself."
         ),
     )
     async def wait_task(
@@ -379,30 +396,52 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
         timeout_s: Annotated[
             float, Field(description="Max seconds to block (server caps this at 50).")
         ] = WAIT_DEFAULT_S,
+        since: Annotated[
+            str | None, Field(description="The `cursor` from your previous submit_task/wait_task result.")
+        ] = None,
+        view: ViewArg = "status",
     ) -> str:
         _check_own_task(service, ctx, task_id)
+        seen: tuple[str, dict[str, int], int] | None = None
+        if since is not None:
+            try:
+                seen = views.parse_cursor(since)
+            except ValueError as e:
+                raise ToolError(str(e)) from e
         timeout = min(max(float(timeout_s), 0.0), WAIT_CAP_S)
-        task, entries = await _guard(service.wait(task_id, timeout), task_id)
-        extra = {"new_docs_entries": [e.to_dict() for e in entries], **_poll_hint(task)}
-        return _task_text(task, extra, _caller_token(ctx))
+        task, entries = await _guard(service.wait(task_id, timeout, poll_docs=seen is None), task_id)
+        if seen is None:
+            _, counts = await _guard(lambda: service.docs_since(task_id, {}), task_id)
+        else:
+            entries, counts = await _guard(lambda: service.docs_since(task_id, seen[1]), task_id)
+            unchanged = not entries and str(task.state) == seen[0] and len(task.warnings) == seen[2]
+            if unchanged and view == "status":
+                return views.unchanged_line(task, views.make_cursor(task, counts))
+        return _task_text(task, None, _caller_token(ctx), view=view, entries=entries, counts=counts)
 
     @tool(
         structured_output=False,
         description=(
-            "Get a delegated task's full current state without blocking: spec, state, branch, "
-            "error (if any), warnings and Bridge's verification report."
+            "Get a delegated task's current state without blocking. Default view `report`: "
+            "state, repo, branch, worktree, docs folder, error (if any), warnings and Bridge's "
+            "full verification report. `status` is shorter; `full` adds the task spec."
         ),
     )
     async def get_task(
-        task_id: Annotated[str, Field(description="The task id.")], ctx: Context
+        task_id: Annotated[str, Field(description="The task id.")],
+        ctx: Context,
+        view: ViewArg = "report",
     ) -> str:
         _check_own_task(service, ctx, task_id)
         task = await _guard(lambda: service.get(task_id), task_id)
-        return _task_text(task, None, _caller_token(ctx))
+        return _task_text(task, None, _caller_token(ctx), view=view)
 
     @tool(
         structured_output=False,
-        description="List delegated tasks, newest first, optionally only those in one state.",
+        description=(
+            "List delegated tasks, newest first: every active task plus the `limit` most recent "
+            "finished ones, or only tasks in one state (newest `limit`)."
+        ),
     )
     async def list_tasks(
         ctx: Context,
@@ -414,24 +453,17 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
             | None,
             Field(description="Only tasks in this state."),
         ] = None,
+        limit: Annotated[int, Field(description="How many finished tasks (or tasks in `state`) to list.")] = 10,
     ) -> str:
         _refuse_worker(service, ctx, "list_tasks")
-        wanted = TaskState(state) if state else None
-        tasks = await _guard(lambda: service.list(wanted))
-        summaries = [
-            {
-                "id": t.id,
-                "state": str(t.state),
-                "harness": str(t.spec.harness),
-                "description": t.spec.description[:200],
-                "repo_path": t.spec.repo_path,
-                "branch": t.branch,
-                "updated_at": t.updated_at,
-                "error": t.error.to_dict() if t.error else None,
-            }
-            for t in tasks
-        ]
-        return _dump({"tasks": summaries}, _caller_token(ctx))
+        limit = max(1, min(int(limit), 200))
+        if state:
+            tasks = await _guard(lambda: service.list(TaskState(state), limit=limit))
+        else:
+            active = await _guard(lambda: service.list(terminal=False))
+            finished = await _guard(lambda: service.list(terminal=True, limit=limit))
+            tasks = [*active, *finished]
+        return _dump({"tasks": [views.list_row(t) for t in tasks]}, _caller_token(ctx))
 
     @tool(
         structured_output=False,
@@ -445,7 +477,7 @@ def _build_mcp(service: TaskService, dashboard_base: str) -> MCPServer:
     ) -> str:
         _refuse_worker(service, ctx, "cancel_task")
         task = await _guard(service.cancel(task_id), task_id)
-        return _task_text(task, None, _caller_token(ctx))
+        return _task_text(task, None, _caller_token(ctx), view="status")
 
     @tool(
         structured_output=False,

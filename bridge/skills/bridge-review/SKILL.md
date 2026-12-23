@@ -9,7 +9,7 @@ description: Review what a Bridge worker (a delegated Claude Code / Cursor / Pi 
 
 ## 1. Get the facts
 
-1. `get_task(task_id)`: note `state`, `spec` (`repo_path`, `target_branch`), `merged_commit`, `worktree_path`, `branch`, `verification_report`, `error`, `warnings`.
+1. `get_task(task_id)` (its default `report` view): note `state`, `repo_path`, `target_branch`, `merged_commit`, `worktree_path`, `branch`, `verification_report`, `error`, `warnings`. Add `view="full"` only if you need the original task spec (`success_criteria`, `verification`).
 2. `read_task_docs(task_id, file="DECISIONS")` and `read_task_docs(task_id, file="CHANGELOG")`. Each entry starts with `## <timestamp> — <title>`. The last `CHANGELOG.md` entry is the worker's own verification verdict; Bridge's `verification_report` is the one that counts.
 
 ## 2. Report by state

@@ -149,9 +149,12 @@ class TaskService:
         self._runners[task_id] = asyncio.create_task(self._run(task), name=f"bridge-task-{task_id}")
         return task
 
-    async def wait(self, task_id: str, timeout_s: float) -> tuple[Task, list[DocsEntry]]:
+    async def wait(
+        self, task_id: str, timeout_s: float, *, poll_docs: bool = True
+    ) -> tuple[Task, list[DocsEntry]]:
         """Block until the task is terminal or timeout_s passes (caller caps it at 50 s).
-        Returns the task and docs entries added since the previous wait() for this task."""
+        Returns the task and docs entries added since the previous wait() for this task (none
+        with poll_docs=False: callers that keep their own cursor use docs_since instead)."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0.0, timeout_s)
         task = self.get(task_id)
@@ -165,11 +168,21 @@ class TaskService:
             except TimeoutError:
                 break
             task = self.get(task_id)
+        if not poll_docs:
+            return self.get(task_id), []
         watcher = self._wait_watchers.get(task_id)
         if watcher is None and task.docs_path:
             watcher = self._wait_watchers[task_id] = DocsWatcher(Path(task.docs_path))
         entries = watcher.poll() if watcher else []
         return self.get(task_id), entries
+
+    def docs_since(self, task_id: str, seen: dict[str, int]) -> tuple[list[DocsEntry], dict[str, int]]:
+        """Docs entries past `seen` (entries per file) and the new counts. Stateless, so any
+        number of callers can follow one task, each with its own cursor."""
+        task = self.get(task_id)
+        if not task.docs_path:
+            return [], dict(seen)
+        return DocsWatcher(Path(task.docs_path)).since(seen)
 
     def get(self, task_id: str) -> Task:
         task = self._live.get(task_id) or self._store.get(task_id)

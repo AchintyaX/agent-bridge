@@ -88,3 +88,17 @@ def test_watcher_tolerates_bad_utf8(tmp_path: Path):
     (tmp_path / "CHANGELOG.md").write_bytes(b"## 2026-12-21T10:00:00Z \xe2\x80\x94 ok\n\xff\xfe junk\n")
     (entry,) = DocsWatcher(tmp_path).poll()
     assert entry.title == "ok"
+
+
+def test_since_is_stateless_per_cursor(tmp_path):
+    from bridge.docswatch import DocsWatcher
+
+    (tmp_path / "CHANGELOG.md").write_text("## 2026-01-01T00:00:00Z — one\nbody\n## 2026-01-01T00:01:00Z — two\n")
+    w = DocsWatcher(tmp_path)
+    new, counts = w.since({})
+    assert [e.title for e in new] == ["one", "two"] and counts == {"DECISIONS.md": 0, "CHANGELOG.md": 2}
+    assert w.since(counts) == ([], counts)
+    assert [e.title for e in w.since({"CHANGELOG.md": 1})[0]] == ["two"]  # another caller's cursor
+    assert w.counts() == counts
+    (tmp_path / "CHANGELOG.md").write_text("## 2026-01-01T00:00:00Z — one\n")  # shrank: nothing old again
+    assert w.since(counts) == ([], {"DECISIONS.md": 0, "CHANGELOG.md": 1})

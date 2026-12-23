@@ -35,9 +35,9 @@ Gotcha: the worker starts from the user's uncommitted files, but only the worker
 
 ## 3. Submit and wait
 
-1. Call `submit_task` with the spec. It returns at once with `task_id`, `state` and a `next` hint. If it rejects the spec, fix what the error names and submit again. If a preflight check already found something only the user can fix, the result opens with a sentence for the user and `state` is `needs_user`: go straight to step 4.
+1. Call `submit_task` with the spec. It returns at once with `task_id`, `state`, a `cursor` and a `next` hint. If it rejects the spec, fix what the error names and submit again. If a preflight check already found something only the user can fix, the result opens with a sentence for the user and `state` is `needs_user`: go straight to step 4.
 2. Tell the user the task is running (one line, with the `task_id`).
-3. Loop `wait_task(task_id, timeout_s=45)` until the state is terminal: `succeeded`, `failed`, `needs_user` or `cancelled`. Each call returns the current state plus new `DECISIONS.md` / `CHANGELOG.md` entries; relay the entry titles to the user as progress.
+3. Call `wait_task(task_id, since=<cursor>)` until the state is terminal: `succeeded`, `failed`, `needs_user` or `cancelled`. Always pass the `cursor` from the previous result as `since`. Each call blocks for up to 45 seconds and returns a short status: state, error, warnings, a verification summary and the titles of new `DECISIONS.md` / `CHANGELOG.md` entries (relay those titles to the user as progress). If nothing changed, it returns a single "No change" line with the next cursor.
 
 ## 4. Relay the result
 

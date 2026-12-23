@@ -24,17 +24,21 @@
 
 | Tool | Input | Returns |
 |---|---|---|
-| `submit_task` | the [task spec](task-spec.md): `harness`, `description`, `success_criteria`, `verification`, `repo_path`, and optionally `base_branch`, `target_branch`, `docs_path`, `model`, `timeout_s` | `task_id`, `state` and a `next` hint, immediately |
-| `wait_task` | `task_id`, `timeout_s` (default 45, capped at 50) | the task, its `state`, plus `new_docs_entries` added since the last call. A long poll that returns well inside clients' tool-call time limits |
-| `get_task` | `task_id` | the full task (`id`, `spec`, `state`, `branch`, `worktree_path`, `verification_report`, `error`, `warnings`, `merged_commit`, …). Doesn't block |
-| `list_tasks` | `state` (optional, any task state) | task summaries, newest first |
-| `cancel_task` | `task_id` | final state. Kills the worker's process group |
+| `submit_task` | the [task spec](task-spec.md): `harness`, `description`, `success_criteria`, `verification`, `repo_path`, and optionally `base_branch`, `target_branch`, `docs_path`, `model`, `timeout_s` | `task_id`, `state`, a `cursor` and a `next` hint, immediately |
+| `wait_task` | `task_id`, `timeout_s` (default 45, capped at 50), `since` (the previous `cursor`), `view` (default `status`) | a short status: `state`, `elapsed`, `error`, `warnings`, a `verification` summary (only failing checks in detail), the titles of new docs entries (`new_entries`) and a new `cursor`. With `since`, an unchanged task gets a one-line answer. A long poll that returns well inside clients' tool-call time limits |
+| `get_task` | `task_id`, `view` (default `report`) | `report`: state, repo, branch, worktree, docs folder, the full `error` and `verification_report`, `warnings`, `merged_commit`. `status` is the short form; `full` adds the task `spec`. Doesn't block |
+| `list_tasks` | `state` (optional), `limit` (default 10) | every active task plus the `limit` most recent finished ones (or the newest `limit` in `state`), one short row each |
+| `cancel_task` | `task_id` | the final status. Kills the worker's process group |
 | `read_task_docs` | `task_id`, `file`: `DECISIONS` or `CHANGELOG` | the file's Markdown |
 | `report_issue` | `kind`, `message`, `blocking`, `user_action` (optional) | ack. **Workers only**: how a worker flags a problem |
 
 Workers (callers that send a valid per-task token) may call only `report_issue` and the read-only tools `get_task`, `wait_task` and `read_task_docs` on their own task. Bridge refuses everything else from a worker: `submit_task`, `list_tasks`, `cancel_task`, and reads of other tasks. See [Safety](safety.md#what-workers-can-call) for what this guard does and doesn't protect against.
 
-A caller submits, then loops `wait_task` until the task reaches a terminal state. The [skills](skills.md) teach agents this loop.
+A caller submits, then calls `wait_task` with the last `cursor` until the task reaches a terminal state. The [skills](skills.md) teach agents this loop.
+
+### Why the replies are short
+
+An agent waiting on a long task calls `wait_task` many times, and every reply lands in its conversation. So replies leave out the task spec (the caller wrote it), summarize verification as "n of m passed" with detail only for failing checks, and list new docs entries by title. The `cursor` records what the caller has already seen: the state, the docs entries per file and the warnings. Passed back as `since`, it turns an unchanged task into one line of about 130 characters, against about 7,500 for the full task. The cursor lives with the caller, so any number of agents can follow the same task without stealing each other's updates.
 
 ## Task lifecycle
 

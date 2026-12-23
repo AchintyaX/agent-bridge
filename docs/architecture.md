@@ -142,7 +142,7 @@ sequenceDiagram
 A few things in this flow are deliberate:
 
 - **`submit_task` returns at once.** The work runs in an `asyncio` task owned by the server, not inside the caller's tool call. Client tool-call limits (Cursor's is 60 s) can't cut a task short.
-- **`wait_task` is a long poll capped at 50 s.** It blocks on an in-memory event that fires on every state change, so it returns as soon as something happens. If the caller drops the connection, nothing is lost: the state lives in SQLite and the next `wait_task` picks up where the last one stopped.
+- **`wait_task` is a long poll capped at 50 s, with a short reply.** It wakes on an in-memory event that fires on every state change and returns as soon as the task finishes, or when the time is up. The reply is a short status, and with the caller's `cursor` an unchanged task is one line. If the caller drops the connection, nothing is lost: the state lives in SQLite and the next `wait_task` picks up where the last one stopped.
 - **Progress comes from files, not chatter.** The worker appends dated entries to `DECISIONS.md` and `CHANGELOG.md`. Bridge streams new entries to the caller and the dashboards. A `BLOCKED — <reason>` entry stops the task as `needs_user`.
 
 ## Inside the runner: checks and the one resume

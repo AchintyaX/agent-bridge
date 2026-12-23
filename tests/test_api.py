@@ -798,7 +798,7 @@ async def test_exit_signal_releases_pending_wait_task(bridge_home: Path, monkeyp
                 assert loop.time() - t0 < 2
         assert not result.is_error
         body = json.loads(result.content[0].text)
-        assert body["id"] == "t-wait" and body["state"] == "running"
+        assert body["task_id"] == "t-wait" and body["state"] == "running"
         await asyncio.wait_for(serve_task, 10)
     finally:
         if not serve_task.done():

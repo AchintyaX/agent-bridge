@@ -46,6 +46,8 @@ class FakeService:
         self.waits: list[tuple[str, float]] = []
         self.reports: list[dict[str, Any]] = []
         self.submit_error: str | None = None
+        self.docs: dict[str, list[DocsEntry]] = {}
+        self.poll_docs: list[bool] = []
         self.shutdown_called = False
 
     def add(self, task: Task) -> Task:
@@ -61,16 +63,35 @@ class FakeService:
             raise SubmitError(self.submit_error)
         return self.add(Task(id=f"t-{len(self.submits)}", spec=spec, worker_token=WORKER))
 
-    async def wait(self, task_id: str, timeout_s: float) -> tuple[Task, list[DocsEntry]]:
+    async def wait(self, task_id: str, timeout_s: float, *, poll_docs: bool = True) -> tuple[Task, list[DocsEntry]]:
         self.waits.append((task_id, timeout_s))
-        entry = DocsEntry("CHANGELOG.md", "2026-01-01T00:00:00Z", "started", "body")
-        return self.get(task_id), [entry]
+        self.poll_docs.append(poll_docs)
+        return self.get(task_id), (self.entries(task_id)[:1] if poll_docs else [])
+
+    def entries(self, task_id: str) -> list[DocsEntry]:
+        self.get(task_id)
+        return self.docs.get(task_id, [DocsEntry("CHANGELOG.md", "2026-01-01T00:00:00Z", "started", "body")])
+
+    def docs_since(self, task_id: str, seen: dict[str, int]) -> tuple[list[DocsEntry], dict[str, int]]:
+        all_entries = self.entries(task_id)
+        new, counts = [], {}
+        for name in ("DECISIONS.md", "CHANGELOG.md"):
+            mine = [e for e in all_entries if e.file == name]
+            new += mine[seen.get(name, 0):]
+            counts[name] = len(mine)
+        return new, counts
 
     def get(self, task_id: str) -> Task:
         return self.tasks[task_id]
 
-    def list(self, state: TaskState | None = None) -> list[Task]:
-        return [t for t in self.tasks.values() if state is None or t.state == state]
+    def list(
+        self, state: TaskState | None = None, *, terminal: bool | None = None, limit: int | None = None
+    ) -> list[Task]:
+        tasks = [
+            t for t in reversed(self.tasks.values())
+            if (state is None or t.state == state) and (terminal is None or t.state.terminal == terminal)
+        ]
+        return tasks[:limit] if limit is not None else tasks
 
     async def cancel(self, task_id: str) -> Task:
         task = self.get(task_id)
@@ -268,8 +289,8 @@ async def test_wait_task_caps_timeout(base_url: str, service: FakeService) -> No
     assert service.waits == [("t-9", 50.0), ("t-9", 45.0)]
     body = json.loads(_text(result))
     assert body["state"] == "running"
-    assert body["new_docs_entries"][0]["title"] == "started"
-    assert "wait_task" in body["next"]
+    assert body["new_entries"] == ["CHANGELOG 2026-01-01T00:00:00Z — started"]
+    assert "wait_task" in body["next"] and body["cursor"] in body["next"]
     assert WORKER not in _text(result)
 
 
@@ -447,3 +468,81 @@ async def test_rotated_token_takes_effect_without_restart(tmp_path, service: Fak
     finally:
         srv.should_exit = True
         await asyncio.wait_for(task, 10)
+
+
+# ---------------------------------------------------------------- compact views and the since cursor
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_since_cursor_makes_an_unchanged_task_one_line(base_url: str, service: FakeService, mode: str) -> None:
+    service.add(Task(id="t-1", spec=_spec(description="long " * 500), state=TaskState.RUNNING, worker_token=WORKER))
+    async with mcp_client(base_url, mode) as c:
+        first = json.loads(_text(await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0})))
+        assert "spec" not in first and first["new_entries"] == ["CHANGELOG 2026-01-01T00:00:00Z — started"]
+        cursor = first["cursor"]
+        same = _text(await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0, "since": cursor}))
+        assert same.startswith("No change: task t-1 is still running") and cursor in same
+        # A new entry arrives: only it is reported, with a new cursor.
+        service.docs["t-1"] = [
+            DocsEntry("CHANGELOG.md", "2026-01-01T00:00:00Z", "started", "body"),
+            DocsEntry("DECISIONS.md", "2026-01-01T00:02:00Z", "Use sqlite", "why " * 300),
+        ]
+        moved = json.loads(_text(await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0, "since": cursor})))
+        assert moved["new_entries"] == ["DECISIONS 2026-01-01T00:02:00Z — Use sqlite"]
+        assert moved["cursor"] != cursor
+        # The state changes: the status comes back even with no new entry.
+        service.tasks["t-1"].state = TaskState.SUCCEEDED
+        service.tasks["t-1"].merged_commit = "abc"
+        done = json.loads(_text(await c.call_tool("wait_task", {"task_id": "t-1", "since": moved["cursor"]})))
+        assert done["state"] == "succeeded" and done["merged_commit"] == "abc" and "next" not in done
+        bad = await c.call_tool("wait_task", {"task_id": "t-1", "since": "nonsense"})
+        assert bad.is_error and "cursor" in _text(bad)
+    assert len(service.waits) == 4  # every valid call long-polls; a bad cursor is refused first
+
+
+async def test_since_does_not_consume_the_shared_entries(base_url: str, service: FakeService) -> None:
+    service.add(Task(id="t-1", spec=_spec(), state=TaskState.RUNNING, worker_token=WORKER))
+    async with mcp_client(base_url, "auto") as c:
+        await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0, "since": "v1:running:0:0:0"})
+        await c.call_tool("wait_task", {"task_id": "t-1", "timeout_s": 0})
+    # With a cursor the entries come from docs_since; the shared "since your last call" watcher
+    # is left alone for callers without one.
+    assert service.poll_docs == [False, True]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_get_task_views(base_url: str, service: FakeService, mode: str) -> None:
+    service.add(Task(id="t-1", spec=_spec(), state=TaskState.RUNNING, worker_token=WORKER, branch="bridge/t-1"))
+    async with mcp_client(base_url, mode) as c:
+        report = json.loads(_text(await c.call_tool("get_task", {"task_id": "t-1"})))
+        assert report["repo_path"] == "/tmp/repo" and report["branch"] == "bridge/t-1" and "spec" not in report
+        status = json.loads(_text(await c.call_tool("get_task", {"task_id": "t-1", "view": "status"})))
+        assert "repo_path" not in status and status["state"] == "running"
+        full = json.loads(_text(await c.call_tool("get_task", {"task_id": "t-1", "view": "full"})))
+        assert full["spec"]["description"] == "add a test" and "worker_token" not in full
+        bad = await c.call_tool("get_task", {"task_id": "t-1", "view": "everything"})
+        assert bad.is_error
+
+
+async def test_submit_returns_a_cursor(base_url: str, service: FakeService) -> None:
+    async with mcp_client(base_url, "auto") as c:
+        body = json.loads(_text(await c.call_tool("submit_task", {
+            "harness": "cursor", "description": "d", "success_criteria": ["c"], "verification": ["true"],
+            "repo_path": "/tmp/repo",
+        })))  # fmt: skip
+    assert body["cursor"] == "v1:queued:0:1:0"  # entries already in the docs folder count as seen
+    assert f"since={body['cursor']!r}" in body["next"]
+
+
+async def test_list_tasks_active_plus_recent_finished(base_url: str, service: FakeService) -> None:
+    for i in range(15):
+        service.add(Task(id=f"t-done-{i}", spec=_spec(), state=TaskState.SUCCEEDED, worker_token=f"w{i}"))
+    service.add(Task(id="t-live", spec=_spec(), state=TaskState.RUNNING, worker_token="w-live"))
+    async with mcp_client(base_url, "auto") as c:
+        rows = json.loads(_text(await c.call_tool("list_tasks", {})))["tasks"]
+        assert rows[0]["id"] == "t-live" and len(rows) == 11
+        assert set(rows[0]) == {"id", "state", "harness", "elapsed", "description"}
+        three = json.loads(_text(await c.call_tool("list_tasks", {"limit": 3})))["tasks"]
+        assert [r["id"] for r in three] == ["t-live", "t-done-14", "t-done-13", "t-done-12"]
+        only = json.loads(_text(await c.call_tool("list_tasks", {"state": "succeeded", "limit": 2})))["tasks"]
+        assert [r["id"] for r in only] == ["t-done-14", "t-done-13"]

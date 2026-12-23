@@ -72,6 +72,9 @@ class _SubmitOnly:
     async def submit(self, spec: TaskSpec, *, caller_token: str | None = None) -> Task:
         return Task(id="t-77", spec=spec, worker_token="tok-secret")
 
+    def docs_since(self, task_id: str, seen: dict[str, int]) -> tuple[list, dict[str, int]]:
+        return [], {"DECISIONS.md": 0, "CHANGELOG.md": 0}
+
     async def shutdown(self) -> None:
         pass
 

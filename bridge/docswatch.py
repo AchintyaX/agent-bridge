@@ -87,6 +87,23 @@ class DocsWatcher:
             return []
         return parse_entries(raw[: cut + 1].decode("utf-8", errors="replace"), name)
 
+    def counts(self) -> dict[str, int]:
+        """How many entries each file has now (complete headings only)."""
+        return {name: len(self._read(name)) for name in DOCS_FILES}
+
+    def since(self, seen: dict[str, int]) -> tuple[list[DocsEntry], dict[str, int]]:
+        """Stateless poll: entries past `seen` (per file), oldest first, and the new counts. A
+        file that shrank (rewritten, against the worker contract) reports nothing old again."""
+        new: list[DocsEntry] = []
+        counts: dict[str, int] = {}
+        for name in DOCS_FILES:
+            entries = self._read(name)
+            before = max(0, seen.get(name, 0))
+            if len(entries) > before:
+                new.extend(entries[before:])
+            counts[name] = len(entries)
+        return _sorted(new), counts
+
     def poll(self) -> list[DocsEntry]:
         """Entries added since the last poll (both files), oldest first."""
         new: list[DocsEntry] = []

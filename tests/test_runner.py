@@ -301,6 +301,11 @@ async def test_happy_path_succeeds(env):
     assert env.git.cleaned == [task.id]
     assert [e.title for e in entries] == ["Did the work"]
     assert (await svc.wait(task.id, 0))[1] == []  # entries are returned once
+    # A caller with its own cursor sees them all, and doesn't move the shared watcher.
+    entries2, counts = svc.docs_since(task.id, {})
+    assert [e.title for e in entries2] == ["Did the work"] and counts["CHANGELOG.md"] == 1
+    assert svc.docs_since(task.id, counts) == ([], counts)
+    assert (await svc.wait(task.id, 0, poll_docs=False))[1] == []
     assert env.store.get(task.id).state is TaskState.SUCCEEDED
     launch = adapter.launches[0]
     assert launch.resume_session is None and launch.settings_path.name == "claude-settings.json"
