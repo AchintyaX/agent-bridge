@@ -139,7 +139,8 @@ def test_sandbox_codex_profile_and_env(tmp_path, monkeypatch):
         runtime_write_paths=[run], protected_files=[run / "config.toml"],
     )  # fmt: skip
     home = os.path.realpath(Path.home())
-    assert f"{home}/\\\\.codex/auth\\\\.json$" in profile
+    escaped_home = home.replace(".", "\\\\.")  # the home path is regex-escaped too (e.g. first.last)
+    assert f"{escaped_home}/\\\\.codex/auth\\\\.json$" in profile
     assert f'(subpath "{home}/.codex")' not in profile  # the rest of the user's ~/.codex stays read-only
     assert ".cursor-agent-persist" not in profile and "pi/agent" not in profile
 

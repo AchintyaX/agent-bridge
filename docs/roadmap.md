@@ -1,6 +1,6 @@
 # Roadmap
 
-agent-bridge is at **v0.1**: macOS only, three harnesses (Claude Code, Cursor, Pi), driven entirely through MCP tools from inside your agent.
+agent-bridge is at **v0.1**: macOS only, four harnesses (Claude Code, Cursor, Pi, Codex), driven entirely through MCP tools from inside your agent.
 
 ## v1 scope
 
@@ -10,7 +10,7 @@ v1 ships only the checks needed to make delegation safe enough to use, then wait
 
 - The spec is validated on submit.
 - The task's starting point is snapshotted, its worktree and docs folder are created.
-- Every worker launch is wrapped in the `sandbox-exec` profile, with attribution off, `ANTHROPIC_API_KEY` removed (Claude Code and Cursor), a per-task token set, and (for Cursor and Pi) a per-task config folder. If any of it can't be applied, the worker isn't started.
+- Every worker launch is wrapped in the `sandbox-exec` profile, with attribution off, `ANTHROPIC_API_KEY` removed (Claude Code and Cursor), a per-task token set, and (for Cursor, Pi and Codex) a per-task config folder. If any of it can't be applied, the worker isn't started.
 - Default prod protection is applied to every launch, unless turned off in Bridge's config.
 - Parallel tasks are fine: each has its own worktree, branch and config.
 

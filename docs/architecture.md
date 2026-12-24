@@ -13,6 +13,7 @@ flowchart TB
         CC["Claude Code"]
         CU["Cursor"]
         PI["Pi"]
+        CX["Codex"]
         TUI["bridge tui · bridge open"]
         CLI["bridge wait · status<br>state-update"]
     end
@@ -28,7 +29,7 @@ flowchart TB
         subgraph parts[" "]
             direction LR
             STORE[("SQLite<br>bridge.db")]
-            AD["Adapters<br>claude · cursor · pi"]
+            AD["Adapters<br>claude · cursor<br>pi · codex"]
             VER["Verifier"]
             GIT["Git flow"]
         end
@@ -39,7 +40,7 @@ flowchart TB
 
     subgraph sandbox["sandbox-exec · one per task"]
         direction LR
-        W["Worker CLI<br>claude -p · agent -p · pi"]
+        W["Worker CLI<br>claude -p · agent -p<br>pi · codex exec"]
         WT["Worktree<br>branch bridge/&lt;id&gt;"]
         DOCS["Docs folder<br>DECISIONS · CHANGELOG"]
         W --> WT & DOCS
@@ -47,7 +48,7 @@ flowchart TB
 
     REPO[("Your repo · target branch")]
 
-    CC & CU & PI -- "MCP tools" --> AUTH
+    CC & CU & PI & CX -- "MCP tools" --> AUTH
     TUI --> DASH
     CLI -- "SSE · state-update" --> DASH
     CLI -. "bridge status reads" .-> STORE
@@ -62,7 +63,7 @@ flowchart TB
     classDef box fill:#ca8a04,stroke:#fde047,color:#fff,stroke-width:2px
     classDef repo fill:#16a34a,stroke:#86efac,color:#fff,stroke-width:2px
     classDef plain fill:none,stroke:none
-    class CC,CU,PI,TUI caller
+    class CC,CU,PI,CX,TUI caller
     class SVC,AD,VER,GIT core
     class AUTH,DASH,STORE edge
     class W,WT,DOCS box
@@ -77,7 +78,7 @@ flowchart TB
 | Task store | `bridge/store.py` | SQLite, one row per task. Every state change is written before anyone is notified. |
 | Adapters | `bridge/adapters/` | One per harness. Builds the command line, parses the CLI's event stream into common events, classifies how the process exited, and resumes a session. |
 | Sandbox | `bridge/sandbox.py` | Writes the `sandbox-exec` profile for each task: read anything except Bridge's token and task database, write only the task's worktree, docs folder and the CLI's own state folders. |
-| Harness config | `bridge/harness_config.py`, `bridge/protection.py` | A private CLI config per task, with prod protection in the form each CLI enforces: deny rules for Claude Code and Cursor, a guard extension for Pi. |
+| Harness config | `bridge/harness_config.py`, `bridge/protection.py` | A private CLI config per task, with prod protection in the form each CLI enforces: deny rules for Claude Code and Cursor, a guard extension for Pi, exec-policy rules and an MCP server allowlist for Codex. |
 | Verifier | `bridge/verifier.py` | Runs the spec's verification commands in the worktree, under the same sandbox, with a time limit. |
 | Git flow | `bridge/gitflow.py` | Snapshot, worktree, rebase check, fast-forward merge, cleanup. Never pushes. |
 | Dashboard API and dashboards | `bridge/api.py`, `bridge/tui/`, `bridge/web/` | The `/api` routes behind the dashboards and the CLI: read-only views, cancel and state-update, and one server-sent events (SSE) stream of task changes. |
@@ -239,7 +240,7 @@ flowchart TB
     end
     subgraph harnesses["One adapter per harness"]
         direction LR
-        H1["claude.py"] ~~~ H2["cursor.py"] ~~~ H3["pi.py"] ~~~ H4["your harness"]
+        H1["claude.py"] ~~~ H2["cursor.py"] ~~~ H3["pi.py"] ~~~ H5["codex.py"] ~~~ H4["your harness"]
     end
     core --> seam --> harnesses
 
@@ -249,13 +250,13 @@ flowchart TB
     classDef new fill:#475569,stroke:#cbd5e1,color:#fff,stroke-width:2px,stroke-dasharray: 5 5
     class L,V,M,ST core
     class B1,B2,B3,B4 seam
-    class H1,H2,H3 impl
+    class H1,H2,H3,H5 impl
     class H4 new
 ```
 
 Around its adapter, a harness also brings its state folders in the sandbox profile, a per-task config with prod protection in a form it enforces, setup, doctor and uninstall steps, and a row in the `bridge-delegate` skill.
 
-Pi was added this way: a new adapter, its sandbox folders, a guard extension for prod protection, and setup and doctor steps. The task lifecycle, verification and merging didn't change. The runner gained only Pi's launch settings (its config and session folders and the guard's policy file), and the dashboards gained a display name. [Development](development.md#adding-a-harness) lists the steps.
+Pi was added this way: a new adapter, its sandbox folders, a guard extension for prod protection, and setup and doctor steps. The task lifecycle, verification and merging didn't change. The runner gained only Pi's launch settings (its config and session folders and the guard's policy file), and the dashboards gained a display name. Codex followed the same path: an adapter for `codex exec --json`, a per-task `CODEX_HOME`, exec-policy rules for prod protection, and setup and doctor steps. [Development](development.md#adding-a-harness) lists the steps.
 
 ## Why it's resilient
 

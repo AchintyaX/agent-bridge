@@ -10,8 +10,8 @@ A `needs_user` task stopped because only a person can unblock it. Your agent rel
 
 | Kind | What happened | Fix |
 |---|---|---|
-| `harness_auth` | The worker CLI isn't logged in, or its login expired | Cursor: `agent login`. Claude Code: run `claude`, then `/login`. Pi: `pi auth login <provider>` (`bridge doctor` names the provider). Then resubmit |
-| `quota` | Your plan's usage limit ran out mid-task, or (Pi) the model provider ran out of credit or kept rate-limiting after Pi's retries | Wait for the limit to reset (the message usually says when), or raise your plan's limits or top up the provider's credit, then resubmit. Fewer parallel tasks help |
+| `harness_auth` | The worker CLI isn't logged in, or its login expired | Cursor: `agent login`. Claude Code: run `claude`, then `/login`. Pi: `pi auth login <provider>` (`bridge doctor` names the provider). Codex: `codex login`. Then resubmit |
+| `quota` | Your plan's usage limit ran out mid-task, or (Pi, Codex) the model provider ran out of credit or kept rate-limiting after Pi's retries | Wait for the limit to reset (the message usually says when), or raise your plan's limits or top up the provider's credit, then resubmit. Fewer parallel tasks help |
 | `permission_mode_unavailable` | Claude Code didn't start in auto mode, so it would have stopped for approvals nobody can give. For Pi: Bridge's guard extension didn't load, or didn't load the policy Bridge wrote, so Bridge stopped the worker before the model ran | Claude Code: check that auto mode is available on your Claude plan and not disabled by a managed or admin setting, then resubmit, or delegate to Cursor. Pi: run `bridge doctor` and check Pi is a tested version (1.11 or newer 1.x), then resubmit |
 | `worker_blocked` | The worker hit something only you can fix (a missing login to an MCP server, no access to a resource, a contradiction in the spec) and stopped. Its `BLOCKED — <reason>` changelog entry explains | Do what `user_action` says: log in, grant access, or fix the spec. Then resubmit |
 | `merge_conflict` | Git refused the fast-forward merge even after Bridge had the worker rebase once: the target branch moved again, or the worker changed a file you have uncommitted | The branch `bridge/<task-id>` is kept. Commit or stash your changes to the conflicting files, then merge or rebase the branch yourself, or resubmit |
@@ -40,7 +40,9 @@ A `failed` task was tried and didn't make it. Nothing was merged. Fix the cause 
 
 **Old worktrees and `bridge/<task-id>` branches pile up.** Bridge keeps them for failed, cancelled and `needs_user` tasks. See [leftovers](concepts.md#leftovers-from-unfinished-tasks) for how to remove them.
 
-**The agent doesn't see the Bridge tools.** Run `bridge doctor`. If the MCP entry is missing, run `bridge setup`, then restart the CLI session so it reloads its MCP servers. In Pi, `pi mcp list` shows whether `bridge` connected; the entry must use `"exposure": "direct"`, or Pi hides the tools from the model.
+**The agent doesn't see the Bridge tools.** Run `bridge doctor`. If the MCP entry is missing, run `bridge setup`, then restart the CLI session so it reloads its MCP servers. In Pi, `pi mcp list` shows whether `bridge` connected; the entry must use `"exposure": "direct"`, or Pi hides the tools from the model. In Codex, `codex mcp list` shows the `bridge` entry.
+
+**A Codex worker can't use one of your MCP servers.** While prod protection is on, Codex workers get every MCP server from your `config.toml` switched off except Bridge's own, because Codex can't deny MCP tools by pattern. Name the servers a worker may use in `codex_allowed_mcp_servers` in `~/.bridge/config.toml`, and allow only servers that can't touch production (see [Safety](safety.md#default-prod-protection)).
 
 **A Pi worker's tool call says `Bridge: … blocked`.** Bridge's guard stopped it (see [Safety](safety.md#default-prod-protection)). The worker sees the reason and carries on without that action. The reason names the rule that matched. The guard enforces Bridge's built-in deny list plus `cursor_deny` from `~/.bridge/config.toml`; if a `cursor_deny` pattern blocks something you need, change it there. Otherwise rephrase the task so the action isn't needed.
 

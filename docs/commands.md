@@ -17,7 +17,7 @@ Two more run without you: `bridge serve` is the server launchd keeps running, an
 
 ## bridge setup
 
-Installs or refreshes everything: the home folder, the background server, the `bridge` MCP entries for Claude Code, Cursor and Pi, and the skills. Then it runs `bridge doctor`. See [Installation](installation.md#what-bridge-setup-does) for each step.
+Installs or refreshes everything: the home folder, the background server, the `bridge` MCP entries for Claude Code, Cursor, Pi and Codex, and the skills. Then it runs `bridge doctor`. See [Installation](installation.md#what-bridge-setup-does) for each step.
 
 | Option | Effect |
 |---|---|
@@ -41,7 +41,7 @@ Upgrading agent-bridge (installed: 0.1.0 @ 7f2018c24d)...
 agent-bridge 0.1.0 @ 7f2018c24d -> 0.1.0 @ e73d828a1b
 ...
 Server: restarted; it runs 0.1.0 @ e73d828a1b.
-Restart open Claude Code, Cursor and Pi sessions to pick up the refreshed skills.
+Restart open Claude Code, Cursor, Pi and Codex sessions to pick up the refreshed skills.
 ```
 
 Builds are told apart by the git commit they were installed from (`bridge version` prints it; the server reports it on `/health`). It exits `0` when everything is current or the restart is only waiting on running tasks, and `1` when the upgrade, setup, doctor or the restart failed.
@@ -52,7 +52,7 @@ Builds are told apart by the git commit they were installed from (`bridge versio
 
 ## bridge doctor
 
-Checks, without calling any model: macOS and `sandbox-exec`, each harness's CLI and login, that the server answers and accepts the token, that no harness config holds the token, the three MCP entries and the skills. It exits non-zero when something you need is broken, and prints the fix next to each failed check.
+Checks, without calling any model: macOS and `sandbox-exec`, each harness's CLI and login, that the server answers and accepts the token, that no harness config holds the token, the MCP entries and the skills. It exits non-zero when something you need is broken, and prints the fix next to each failed check.
 
 ## bridge wait
 
@@ -64,7 +64,7 @@ Blocks until a delegated task finishes or needs you, prints **one line**, and ex
 
 - **Claude Code** runs it with the Bash tool in the background (`run_in_background`), and is woken when it exits.
 - **The Cursor CLI** runs it as a background shell command, and starts a new turn when it finishes.
-- **Pi** has no background commands, so it runs it in the foreground.
+- **Pi** and **Codex** run it in the foreground, where it blocks until the task needs them.
 
 Waiting this way costs the agent nothing while the task runs. The alternative, calling `wait_task` every 45 seconds, puts a reply into the conversation every time. The `bridge-delegate` skill tells agents to do this, and `submit_task` returns the exact command as `wait_command`.
 
