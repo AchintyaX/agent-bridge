@@ -17,7 +17,7 @@ const STATE_LABELS = {
   cancelled: "Cancelled",
   needs_user: "Needs you",
 };
-const HARNESS_LABELS = { "claude-code": "Claude Code", cursor: "Cursor", pi: "Pi" };
+const HARNESS_LABELS = { "claude-code": "Claude Code", cursor: "Cursor", pi: "Pi", codex: "Codex" };
 const TERMINAL_STATES = new Set(["succeeded", "failed", "cancelled", "needs_user"]);
 const ACTIVITY_KINDS = new Set(["init", "text", "tool_started", "tool_completed", "notice", "result", "other"]);
 
@@ -566,7 +566,7 @@ function renderList() {
     $("list-empty-title").textContent = all.length ? "No active tasks" : "No tasks yet";
     $("list-empty-text").textContent = all.length
       ? "Nothing is running right now."
-      : "Tasks submitted from Claude Code, Cursor or Pi show up here.";
+      : "Tasks submitted from Claude Code, Cursor, Pi or Codex show up here.";
     const btn = $("list-empty-show-all");
     btn.hidden = !(state.filter === "active" && others > 0);
     btn.textContent = "Show all tasks (" + others + ")";

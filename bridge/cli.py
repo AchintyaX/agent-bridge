@@ -15,7 +15,7 @@ from collections.abc import Sequence
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="bridge",
-        description="Let Claude Code, Cursor and Pi delegate tasks to each other's headless CLIs.",
+        description="Let Claude Code, Cursor, Pi and Codex delegate tasks to each other's headless CLIs.",
     )
     sub = p.add_subparsers(dest="command", required=True, metavar="command")
 

@@ -2,9 +2,9 @@
 
 # agent-bridge
 
-**Let Claude Code, Cursor and Pi delegate tasks to each other: sandboxed, verified, merged.**
+**Let Claude Code, Cursor, Pi and Codex delegate tasks to each other: sandboxed, verified, merged.**
 
-agent-bridge (command: `bridge`) is a small local server. From Claude Code, Cursor or [Pi](https://pi.dev) you say *"delegate this to Cursor: …"* (or to Claude, or to Pi), and Bridge runs that agent's headless CLI on it in its own git worktree, wrapped in a macOS `sandbox-exec` profile that limits where it can write. When the worker is done, Bridge runs your verification commands itself and, only if they all pass, fast-forward merges the worker's commits into your branch. It never pushes. If a person has to act (a login, a usage limit, a merge conflict), you get the exact fix instead of a silent failure.
+agent-bridge (command: `bridge`) is a small local server. From Claude Code, Cursor, [Pi](https://pi.dev) or [Codex](https://github.com/openai/codex) you say *"delegate this to Cursor: …"* (or to Claude, Pi or Codex), and Bridge runs that agent's headless CLI on it in its own git worktree, wrapped in a macOS `sandbox-exec` profile that limits where it can write. When the worker is done, Bridge runs your verification commands itself and, only if they all pass, fast-forward merges the worker's commits into your branch. It never pushes. If a person has to act (a login, a usage limit, a merge conflict), you get the exact fix instead of a silent failure.
 
 > **Status:** v0.1, early. macOS only.
 
@@ -12,14 +12,14 @@ agent-bridge (command: `bridge`) is a small local server. From Claude Code, Curs
 
 ## Quickstart
 
-Requires macOS, [`uv`](https://docs.astral.sh/uv/), and at least one of [Claude Code](https://docs.claude.com/en/docs/claude-code), the [Cursor CLI](https://docs.cursor.com/en/cli/overview) or [Pi](https://pi.dev) (1.11 or newer), installed and logged in.
+Requires macOS, [`uv`](https://docs.astral.sh/uv/), and at least one of [Claude Code](https://docs.claude.com/en/docs/claude-code), the [Cursor CLI](https://docs.cursor.com/en/cli/overview), [Pi](https://pi.dev) (1.11 or newer) or the [Codex CLI](https://github.com/openai/codex), installed and logged in.
 
 ```bash
 uv tool install git+https://github.com/AchintyaX/agent-bridge.git
 bridge setup
 ```
 
-`bridge setup` starts the server in the background (on `127.0.0.1`), registers it as an MCP server in each agent it finds (Claude Code, Cursor, Pi), installs the skills that teach them how to delegate, and runs `bridge doctor` to check everything. See [Installation](https://achintyax.github.io/agent-bridge/installation/). Later, `bridge update` brings it up to date.
+`bridge setup` starts the server in the background (on `127.0.0.1`), registers it as an MCP server in each agent it finds (Claude Code, Cursor, Pi, Codex), installs the skills that teach them how to delegate, and runs `bridge doctor` to check everything. See [Installation](https://achintyax.github.io/agent-bridge/installation/). Later, `bridge update` brings it up to date.
 
 ## Use it
 

@@ -3,8 +3,9 @@
 setup: ~/.bridge (config.toml, token, tasks/, worktrees/, run/) -> launchd agent (restarted only
 when the plist changed or the service isn't loaded, so running tasks survive a re-run) -> Claude MCP
 entry (claude mcp add-json --scope user ...) -> Cursor ~/.cursor/mcp.json entry (backup, merge)
--> Pi ~/.pi/agent/mcp.json entry (same, only when Pi is installed) -> skill bundle into
-~/.claude/skills (and ~/.pi/agent/skills) -> doctor. See spec "Installation".
+-> Pi ~/.pi/agent/mcp.json entry (same, only when Pi is installed) -> Codex entry (codex mcp add,
+only when Codex is installed) -> skill bundle into ~/.claude/skills (and ~/.pi/agent/skills,
+~/.codex/skills) -> doctor. See spec "Installation".
 
 Every MCP entry runs `bridge mcp` (bridge.mcp_relay), which reads the token from ~/.bridge/token
 when it connects: no harness config holds the token, so a worker (which reads those configs but
@@ -100,7 +101,7 @@ def launchd_plist_dict(cfg: config.Config) -> dict[str, Any]:
     logs = paths.bridge_home() / "logs"
     path_dirs: list[str] = [str(Path(exe).parent)]
     # node: Pi's CLI is a Node script (`#!/usr/bin/env node`).
-    for tool in (cfg.claude_bin, cfg.cursor_bin, cfg.pi_bin, "node", "git"):
+    for tool in (cfg.claude_bin, cfg.cursor_bin, cfg.pi_bin, cfg.codex_bin, "node", "git"):
         found = doctor._which(tool)
         if found:
             path_dirs.append(str(Path(found).parent))
@@ -135,6 +136,16 @@ def pi_entry(exe: str) -> dict[str, Any]:
     (harness_config.pi_bridge_mcp_entry). `direct`, because Pi's default exposure hides tools."""
     return {"command": exe, "args": ["mcp"], "exposure": "direct"}
 
+
+
+def codex_mcp_add_argv(codex: str, exe: str) -> list[str]:
+    """`codex mcp add bridge -- <exe> mcp`. No BRIDGE_TASK_TOKEN: a person's Codex has none, and
+    Codex workers get their own entry in Bridge's per-task CODEX_HOME. BRIDGE_HOME is passed only
+    when it is set, because Codex starts MCP servers with a short list of environment variables."""
+    argv = [codex, "mcp", "add", "bridge"]
+    if os.environ.get("BRIDGE_HOME"):
+        argv += ["--env", f"BRIDGE_HOME={paths.bridge_home()}"]
+    return [*argv, "--", exe, "mcp"]
 
 
 def _load_mcp_json(path: Path) -> dict[str, Any]:
@@ -176,7 +187,7 @@ def _step_rotate(s: _Steps, exposed: list[Path], forced: bool) -> None:
     if exposed:
         where = ", ".join(str(f) for f in exposed)
         s.ok(f"rotated the Bridge token: the old one was stored in {where}")
-        print("     Restart open Claude Code, Cursor and Pi sessions so they reconnect through `bridge mcp`.")
+        print("     Restart open Claude Code, Cursor, Pi and Codex sessions so they reconnect through `bridge mcp`.")
     else:
         s.ok("rotated the Bridge token (open sessions pick it up on their next call)")
 
@@ -327,6 +338,19 @@ def _step_pi(s: _Steps, cfg: config.Config, exe: str) -> None:
     _merge_mcp_entry(s, "Pi", doctor.pi_mcp_file(), pi_entry(exe))
 
 
+def _step_codex(s: _Steps, cfg: config.Config, exe: str) -> None:
+    codex = doctor._which(cfg.codex_bin)
+    if not codex:
+        s.skip("Codex: not installed, MCP entry not added")
+        return
+    doctor._run([codex, "mcp", "remove", "bridge"])  # absent is fine
+    cp = doctor._run(codex_mcp_add_argv(codex, exe))
+    if cp.returncode == 0:
+        s.ok(f"Codex: added `bridge` MCP server to {doctor.codex_config_file()}")
+    else:
+        s.fail(f"Codex: `codex mcp add` failed: {(cp.stderr or cp.stdout).strip()}")
+
+
 def _step_skills(s: _Steps, dest_root: Path | None = None, label: str = "skills") -> None:
     bundle = doctor.bundled_skills()
     dest_root = dest_root if dest_root is not None else doctor.claude_skills_dir()
@@ -384,10 +408,13 @@ def setup(*, start_service: bool = True, rotate: bool = False) -> int:
     _step_claude(s, cfg, exe)
     _step_cursor(s, cfg, exe)
     _step_pi(s, cfg, exe)
+    _step_codex(s, cfg, exe)
     _step_rotate(s, exposed, rotate)
     _step_skills(s)
     if doctor.pi_installed(cfg):
         _step_skills(s, doctor.pi_skills_dir(), "Pi skills")  # Pi doesn't read ~/.claude/skills
+    if doctor.codex_installed(cfg):
+        _step_skills(s, doctor.codex_skills_dir(), "Codex skills")  # nor does Codex
 
     print("\nbridge doctor:")
     checks = doctor.run_checks()
@@ -464,8 +491,17 @@ def uninstall(*, purge: bool = False) -> int:
     else:
         s.skip("Pi: no `bridge` MCP server")
 
+    codex = doctor._which(cfg.codex_bin)
+    if not codex:
+        s.skip("Codex: not installed")
+    elif doctor._run([codex, "mcp", "remove", "bridge"]).returncode == 0:
+        s.ok("Codex: removed `bridge` MCP server")
+    else:
+        s.skip("Codex: no `bridge` MCP server")
+
     _remove_skills(s, doctor.claude_skills_dir(), "skills")
     _remove_skills(s, doctor.pi_skills_dir(), "Pi skills")
+    _remove_skills(s, doctor.codex_skills_dir(), "Codex skills")
 
     home = paths.bridge_home()
     if not purge:

@@ -22,13 +22,18 @@ class Config:
     claude_bin: str = "claude"
     cursor_bin: str = "agent"
     pi_bin: str = "pi"
+    codex_bin: str = "codex"
     claude_model: str | None = None  # None = CLI default
     cursor_model: str | None = None
     pi_model: str | None = None  # None = the model in your Pi settings
+    codex_model: str | None = None  # None = the model in your Codex config.toml
     prod_protection: bool = True  # D2: the only opt-out for M13
     claude_hard_deny: list[str] = field(default_factory=lambda: list(DEFAULT_CLAUDE_HARD_DENY))
     cursor_deny: list[str] = field(default_factory=lambda: list(DEFAULT_CURSOR_DENY))
     extra_write_paths: list[str] = field(default_factory=list)  # added to every sandbox profile
+    # Codex can't deny MCP tools by pattern: while prod_protection is on, a Codex worker gets only
+    # the MCP servers named here from your ~/.codex/config.toml (plus Bridge's own).
+    codex_allowed_mcp_servers: list[str] = field(default_factory=list)
     # Extra MCP servers written into a Cursor worktree's .cursor/mcp.json (W3, generic).
     # Values may reference env vars as ${env:NAME}; never store secrets here.
     cursor_worktree_mcp_servers: dict[str, Any] = field(default_factory=dict)
@@ -43,9 +48,11 @@ _COMMENTS: dict[str, str] = {
     "claude_bin": "Claude Code CLI binary (name on PATH or absolute path).",
     "cursor_bin": "Cursor Agent CLI binary (`agent` or `cursor-agent`, or an absolute path).",
     "pi_bin": "Pi coding agent CLI binary (name on PATH or absolute path).",
+    "codex_bin": "OpenAI Codex CLI binary (name on PATH or absolute path).",
     "claude_model": "Default --model for Claude Code workers. Leave unset to use the CLI's own default.",
     "cursor_model": "Default --model for Cursor workers. Leave unset to use the CLI's own default.",
     "pi_model": "Default --model for Pi workers (provider/id). Leave unset to use the default in your Pi settings.",
+    "codex_model": "Default --model for Codex workers. Leave unset to use the model in your Codex config.toml.",
     "prod_protection": "Block prod-mutating actions in workers. Setting false is the only way to opt out.",
     "claude_hard_deny": "Rules passed to Claude's autoMode.hard_deny (used while prod_protection is on).",
     "cursor_deny": (
@@ -53,6 +60,10 @@ _COMMENTS: dict[str, str] = {
         "Pi workers' guard enforces them too, with Claude's built-in deny rules."
     ),
     "extra_write_paths": "Extra absolute paths every worker sandbox may write to.",
+    "codex_allowed_mcp_servers": (
+        "MCP servers from ~/.codex/config.toml a Codex worker may use while prod_protection is on. "
+        "Codex can't deny MCP tools by pattern, so every other server is disabled for Codex workers."
+    ),
     "cursor_worktree_mcp_servers": (
         "Extra MCP servers written into each Cursor worktree's .cursor/mcp.json. "
         "Values may use ${env:NAME}; never store secrets here."

@@ -6,20 +6,20 @@ Every task is described by a spec, passed to the `submit_task` MCP tool; the fie
 
 | Field | Required | Meaning |
 |---|:---:|---|
-| `harness` | yes | The worker: `claude-code`, `cursor` or `pi` |
+| `harness` | yes | The worker: `claude-code`, `cursor`, `pi` or `codex` |
 | `description` | yes | What to do. The worker sees only this spec and the repo, not your conversation, so include the context it needs |
 | `success_criteria` | yes | A list of checkable outcomes that define "done" |
 | `verification` | yes | A list of shell commands, run in the worktree after the worker's rebase. The task succeeds only if **every** command exits 0 |
 | `repo_path` | yes | Absolute path of the git repo to work on |
 | `base_branch` | no | Where the work starts. Default: where you left off (the checked-out branch plus uncommitted and untracked files, as a snapshot). If set, the work starts from that branch's tip and nothing uncommitted is included |
 | `target_branch` | no | The branch Bridge fast-forward merges into on success. Must already exist in `repo_path`. Default: `main` |
-| `model` | no | Passed to the CLI as `--model`. For Pi, use `provider/model-id`. Left out, the CLI's own default is used (for Pi: `pi_model` in `~/.bridge/config.toml` if set, else your Pi default) |
+| `model` | no | Passed to the CLI as `--model`. For Pi, use `provider/model-id`. Left out, the CLI's own default is used (for Pi: `pi_model` in `~/.bridge/config.toml` if set, else your Pi default; for Codex: `codex_model`, else the `model` in your `~/.codex/config.toml`) |
 | `timeout_s` | no | Wall-clock limit for the worker, in seconds. Default: 1800 (30 minutes, set in `~/.bridge/config.toml`) |
 | `docs_path` | no | Absolute path of the folder for the worker's `DECISIONS.md` and `CHANGELOG.md`. Default: `~/.bridge/tasks/<task-id>/` |
 
 Validation rules:
 
-- `harness` is `claude-code`, `cursor` or `pi`.
+- `harness` is `claude-code`, `cursor`, `pi` or `codex`.
 - `description`, `success_criteria` and `verification` aren't empty.
 - Paths are absolute, and `repo_path` is a git repo.
 - `target_branch` exists in `repo_path` (create it first if the result should go to a new branch).

@@ -67,7 +67,7 @@ COLUMNS: list[tuple[str, str, int | None]] = [
 LOADING, EMPTY_ACTIVE, EMPTY_ALL = (
     "Loading tasks…",
     "No active tasks. Press a to show all tasks.",
-    "No tasks yet. Hand one off from Claude Code, Cursor or Pi and it shows up here.",
+    "No tasks yet. Hand one off from Claude Code, Cursor, Pi or Codex and it shows up here.",
 )
 
 
@@ -100,7 +100,7 @@ def _bullets(items: Any) -> RenderableType:
 
 # Activity kinds that stand out: a failed tool call, and notices (provider retries, the Pi guard).
 _ACTIVITY_STYLES = {"tool_completed": "red", "notice": "yellow"}
-_HARNESS_LABELS = {"claude-code": "Claude Code", "cursor": "Cursor", "pi": "Pi"}
+_HARNESS_LABELS = {"claude-code": "Claude Code", "cursor": "Cursor", "pi": "Pi", "codex": "Codex"}
 
 
 def harness_label(harness: Any) -> str:

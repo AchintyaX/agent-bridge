@@ -7,21 +7,30 @@ Cursor: a Bridge-owned CURSOR_CONFIG_DIR = modified copy of cli-config.json (app
 per-path MCP OAuth link (W4); optional extra worktree MCP servers (W3).
 Pi: a Bridge-owned --agent-dir built from ~/.pi/agent (build_pi_agent_dir) and, with protection on,
 the guard extension's policy file (write_pi_policy).
-Never modify the user's own ~/.cursor or ~/.pi files.
+Codex: a Bridge-owned CODEX_HOME built from ~/.codex (build_codex_home): config.toml with approvals
+and Codex's own sandbox off, user MCP servers disabled unless allowed, and the exec-policy rules.
+Never modify the user's own ~/.cursor, ~/.pi or ~/.codex files.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
 import shutil
 import subprocess
+import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from bridge.protection import DEFAULT_CLAUDE_PERMISSION_DENY, compile_pi_policy
+from bridge.protection import (
+    CODEX_RULES_FILE,
+    DEFAULT_CLAUDE_PERMISSION_DENY,
+    codex_exec_rules,
+    compile_pi_policy,
+)
 
 CLI_CONFIG = "cli-config.json"
 MCP_AUTH = "mcp-auth.json"
@@ -211,6 +220,182 @@ def write_pi_policy(
     if path.is_symlink():
         path.unlink()
     return _write_json(path, policy)
+
+
+# ---------------------------------------------------------------- Codex
+
+CODEX_CONFIG = "config.toml"
+CODEX_RULES_DIR = "rules"
+# Files and folders of the per-task CODEX_HOME the worker must never write (sandbox protected_files).
+CODEX_PROTECTED = (CODEX_CONFIG, CODEX_RULES_DIR, f"{CODEX_RULES_DIR}/{CODEX_RULES_FILE}")
+# Shared with the user's ~/.codex through symlinks: one login, the user's skills, prompts and
+# global instructions. sessions/, log/, history.jsonl and the rest are created per task.
+_CODEX_LINKS = ("auth.json", "skills", "prompts", "AGENTS.md", "AGENTS.override.md")
+# Keys of the user's config.toml a worker must not inherit: `profile` could switch the approval
+# policy or sandbox back on, `notify` runs a program on every turn.
+_CODEX_DROPPED = ("profile", "notify")
+
+
+def codex_user_dir() -> Path:
+    """The user's Codex folder: $CODEX_HOME if set, else ~/.codex."""
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+
+
+def codex_bridge_mcp_entry(bridge_exe: str, bridge_home: Path) -> dict[str, Any]:
+    """Bridge's [mcp_servers.bridge] in a Codex worker's config.toml: the `bridge mcp` relay.
+
+    Codex starts MCP servers with a short list of environment variables, so the worker token is
+    forwarded by name (`env_vars`) from the worker's own environment (worker_env sets it). It is
+    never written into the file: other workers can read files under ~/.bridge/run, and a token
+    there would let them act as this task. No bearer token either, as for every harness."""
+    return {
+        "command": bridge_exe,
+        "args": ["mcp"],
+        "env": {"BRIDGE_HOME": str(bridge_home)},
+        "env_vars": ["BRIDGE_TASK_TOKEN"],
+    }
+
+
+def build_codex_home(
+    dest: Path,
+    *,
+    bridge_mcp: dict[str, Any] | None,
+    protection: bool,
+    allowed_mcp_servers: Sequence[str] = (),
+    user_codex_dir: Path | None = None,
+) -> Path:
+    """(Re)write dest, the Codex worker's CODEX_HOME, from the user's ~/.codex. Never writes there.
+
+    * config.toml: the user's, with approval_policy "never" and sandbox_mode "danger-full-access"
+      (Bridge's sandbox-exec profile is the boundary; Seatbelt can't be nested), `profile` and
+      `notify` dropped, and Bridge's own MCP entry. With protection on, every user MCP server not
+      in allowed_mcp_servers gets `enabled = false` (Codex can't deny MCP tools by pattern).
+    * rules/: links to the user's *.rules files plus Bridge's bridge.rules (protection on).
+    * auth.json, skills/, prompts/, AGENTS.md: symlinks.
+
+    Everything else (sessions/, log/, ...) stays, so `codex exec resume` finds its session. A dest,
+    config.toml or rules/ the worker swapped for a link or a file is replaced without following it."""
+    src = Path(user_codex_dir) if user_codex_dir is not None else codex_user_dir()
+    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+        dest.unlink()
+    dest.mkdir(parents=True, exist_ok=True)
+
+    for name in _CODEX_LINKS:
+        if (src / name).exists():
+            _symlink(dest / name, src / name)
+
+    config = _load_toml_object(src / CODEX_CONFIG)
+    for key in _CODEX_DROPPED:
+        config.pop(key, None)
+    config["approval_policy"] = "never"
+    config["sandbox_mode"] = "danger-full-access"
+    servers = config.get("mcp_servers")
+    servers = {k: dict(v) for k, v in servers.items() if isinstance(v, dict)} if isinstance(servers, dict) else {}
+    servers.pop("bridge", None)
+    if protection:
+        allowed = set(allowed_mcp_servers)
+        for name, server in servers.items():
+            if name not in allowed:
+                server["enabled"] = False
+    if bridge_mcp is not None:
+        servers["bridge"] = dict(bridge_mcp)
+    config["mcp_servers"] = servers
+    cfg_path = dest / CODEX_CONFIG
+    if cfg_path.is_symlink() or (cfg_path.exists() and not cfg_path.is_file()):
+        _remove(cfg_path)
+    _write_private_text(cfg_path, toml_dumps(config))  # may hold the user's MCP credentials
+
+    rules = dest / CODEX_RULES_DIR
+    if rules.is_symlink() or (rules.exists() and not rules.is_dir()):
+        rules.unlink()
+    rules.mkdir(exist_ok=True)
+    user_rules = src / CODEX_RULES_DIR
+    if user_rules.is_dir():
+        for f in sorted(user_rules.glob("*.rules")):
+            if f.name != CODEX_RULES_FILE:
+                _symlink(rules / f.name, f)
+    ours = rules / CODEX_RULES_FILE
+    if ours.is_symlink() or (ours.exists() and not ours.is_file()):
+        _remove(ours)
+    if protection:
+        ours.write_text(codex_exec_rules(), encoding="utf-8")
+    else:
+        ours.unlink(missing_ok=True)
+    return dest
+
+
+def _remove(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def _load_toml_object(path: Path) -> dict[str, Any]:
+    try:
+        with path.open("rb") as fh:
+            return tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _write_private_text(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path
+
+
+_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _toml_key(key: str) -> str:
+    return key if _BARE_KEY.match(key) else json.dumps(key, ensure_ascii=False)
+
+
+def _toml_scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float):
+        return repr(value) if isinstance(value, float) else str(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)  # JSON escapes are valid TOML basic-string escapes
+    if isinstance(value, dt.datetime | dt.date | dt.time):
+        return value.isoformat()
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_scalar(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{_toml_key(k)} = {_toml_scalar(v)}" for k, v in value.items()) + " }"
+    raise TypeError(f"cannot write {type(value).__name__} as TOML")
+
+
+def _is_table_array(value: Any) -> bool:
+    return isinstance(value, list) and bool(value) and all(isinstance(v, dict) for v in value)
+
+
+def toml_dumps(data: dict[str, Any]) -> str:
+    """TOML for what tomllib reads back the same: scalars and inline arrays first, then [tables]
+    and [[arrays of tables]], recursively."""
+    out: list[str] = []
+
+    def table(obj: dict[str, Any], path: list[str]) -> None:
+        for k, v in obj.items():
+            if not isinstance(v, dict) and not _is_table_array(v):
+                out.append(f"{_toml_key(k)} = {_toml_scalar(v)}")
+        for k, v in obj.items():
+            if isinstance(v, dict):
+                sub = [*path, _toml_key(k)]
+                out.extend(["", f"[{'.'.join(sub)}]"])
+                table(v, sub)
+            elif _is_table_array(v):
+                sub = [*path, _toml_key(k)]
+                for item in v:
+                    out.extend(["", f"[[{'.'.join(sub)}]]"])
+                    table(item, sub)
+
+    table(data, [])
+    return "\n".join(out).lstrip("\n") + "\n"
 
 
 def _absolute(path: Path | str) -> str:

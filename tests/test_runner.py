@@ -215,8 +215,12 @@ def env(tmp_path, bridge_home, monkeypatch):
         profiles.append(kw)
         return "(version 1)"
 
-    def worker_env(*, base_env, harness, worker_token, cursor_config_dir=None, excludes_file=None):
+    def worker_env(
+        *, base_env, harness, worker_token, cursor_config_dir=None, codex_home=None, excludes_file=None
+    ):
         envs.append({"cursor_config_dir": cursor_config_dir, "excludes_file": excludes_file})
+        if codex_home is not None:
+            envs[-1]["codex_home"] = codex_home
         return {**base_env, "BRIDGE_TASK_TOKEN": worker_token}
 
     def build_cursor_config_dir(dest: Path, *, protection: bool, deny: list[str]) -> Path:
@@ -265,7 +269,7 @@ def env(tmp_path, bridge_home, monkeypatch):
 
     def service(modes: list[str] | None = None) -> tuple[TaskService, FakeAdapter]:
         adapter = FakeAdapter(script, modes or ["ok"])
-        adapters = {Harness.CLAUDE: adapter, Harness.CURSOR: adapter, Harness.PI: adapter}
+        adapters = {Harness.CLAUDE: adapter, Harness.CURSOR: adapter, Harness.PI: adapter, Harness.CODEX: adapter}
         return TaskService(e.store, e.config, adapters=adapters), adapter
 
     def spec(**kw: Any) -> TaskSpec:
@@ -791,6 +795,44 @@ async def test_pi_task_runtime_folders_and_protected_files(env):
     # Every launch's sandbox denies reading the bearer token and the task database.
     assert all(kw["unreadable_files"] == paths.secret_files() for kw in env.profiles)
     assert not (run / "pi-policy.json").exists()  # protection off: no guard, no policy
+
+
+async def test_codex_task_gets_its_own_codex_home(env, monkeypatch, tmp_path):
+    import tomllib
+
+    from bridge import paths
+
+    user = tmp_path / "user-codex"
+    (user / "rules").mkdir(parents=True)
+    (user / "auth.json").write_text("{}")
+    (user / "rules" / "default.rules").write_text("")
+    (user / "config.toml").write_text(
+        'model = "gpt-5"\nprofile = "careful"\n\n[mcp_servers.k8s]\ncommand = "k8s-mcp"\n'
+        '\n[mcp_servers.docs]\ncommand = "docs-mcp"\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(user))
+    env.config.codex_allowed_mcp_servers = ["docs"]
+    svc, adapter = env.service(["ok"])
+    t = await finish(svc, await svc.submit(env.spec(harness=Harness.CODEX)))
+    assert t.state is TaskState.SUCCEEDED, t.error
+    home = paths.task_runtime_dir(t.id) / "codex-home"
+    assert all(e.get("codex_home") == home for e in env.envs)
+    assert all(kw["runtime_write_paths"] == [home] for kw in env.profiles)
+    assert all(
+        {home / "config.toml", home / "rules", home / "rules" / "bridge.rules"} <= set(kw["protected_files"])
+        for kw in env.profiles
+    )
+    cfg = tomllib.loads((home / "config.toml").read_text())
+    assert (cfg["approval_policy"], cfg["sandbox_mode"]) == ("never", "danger-full-access")
+    assert "profile" not in cfg and cfg["model"] == "gpt-5"
+    servers = cfg["mcp_servers"]
+    assert servers["k8s"]["enabled"] is False and "enabled" not in servers["docs"]
+    bridge_entry = servers["bridge"]
+    assert bridge_entry["args"] == ["mcp"] and bridge_entry["env_vars"] == ["BRIDGE_TASK_TOKEN"]
+    assert t.worker_token not in (home / "config.toml").read_text()  # other workers can read this file
+    assert (home / "auth.json").is_symlink() and (home / "rules" / "default.rules").is_symlink()
+    assert 'pattern = ["git", "push"]' in (home / "rules" / "bridge.rules").read_text()
+    assert not (user / "rules" / "bridge.rules").exists()  # the user's own folder is untouched
 
 
 async def test_pi_task_passes_repo_skill_dirs(env, monkeypatch):

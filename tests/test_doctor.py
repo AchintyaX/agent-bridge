@@ -62,6 +62,7 @@ def fake(tmp_path, monkeypatch) -> Fake:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("BRIDGE_HOME", str(home / ".bridge"))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setattr(sys, "platform", "darwin")
     f = Fake()
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("real subprocess"))
@@ -92,9 +93,12 @@ def by_name(checks: list[doctor.Check]) -> dict[str, doctor.Check]:
 def test_all_green(fake, capsys):
     checks = doctor.run_checks()
     assert doctor.failed(checks) == []
-    # Pi is optional: this machine has none, which is only a warning.
+    # Pi and Codex are optional: this machine has neither, which is only a warning.
     not_ok = {c.name for c in checks if not c.ok}
-    assert not_ok == {"Pi coding agent", "Pi MCP entry"}, [c for c in checks if not c.ok]
+    assert not_ok == {"Pi coding agent", "Pi MCP entry", "Codex CLI", "Codex MCP entry"}, [
+        c for c in checks if not c.ok
+    ]
+    assert "Codex skills" not in by_name(checks)
     assert all(c.warning for c in checks if not c.ok)
     assert "Pi skills" not in by_name(checks)
     c = by_name(checks)
@@ -373,7 +377,7 @@ def pi(fake, monkeypatch) -> Fake:
 
 def test_pi_all_green(pi):
     checks = doctor.run_checks()
-    assert all(c.ok for c in checks), [c for c in checks if not c.ok]
+    assert all(c.ok for c in checks if not c.name.startswith("Codex")), [c for c in checks if not c.ok]
     c = by_name(checks)
     assert c["Pi coding agent"].detail == "pi 1.11.0; openrouter ready"
     assert "Pi coding agent" in c["At least one harness usable"].detail
@@ -481,3 +485,57 @@ def test_pi_skills_out_of_date(pi):
     (Path.home() / ".pi/agent/skills/bridge-delegate/.bridge-version").write_text("0.0.1\n")
     c = by_name(doctor.run_checks())["Pi skills"]
     assert not c.ok and "0.0.1" in c.detail
+
+
+# --- Codex (optional harness) ------------------------------------------------------------------
+
+
+@pytest.fixture
+def codex(fake, monkeypatch) -> Fake:
+    """The fake machine plus a fully set-up Codex."""
+    fake.which["codex"] = "/x/codex"
+    fake.results.update(
+        {
+            ("/x/codex", "--version"): (0, "codex-cli 0.80.0\n"),
+            ("/x/codex", "login", "status"): (0, "Logged in using ChatGPT\n"),
+        }
+    )
+    home = Path.home() / ".codex"
+    (home / "skills/bridge-delegate").mkdir(parents=True)
+    (home / "skills/bridge-delegate/.bridge-version").write_text(bridge.__version__ + "\n")
+    (home / "config.toml").write_text(
+        'model = "gpt-5"\n\n[mcp_servers.bridge]\ncommand = "/x/bridge"\nargs = ["mcp"]\n'
+    )
+    return fake
+
+
+def test_codex_all_green(codex):
+    checks = doctor.run_checks()
+    c = by_name(checks)
+    assert c["Codex CLI"].ok and c["Codex CLI"].detail == "codex-cli 0.80.0; logged in"
+    assert c["Codex MCP entry"].ok
+    assert c["Codex skills"].ok
+    assert "Codex CLI" in c["At least one harness usable"].detail
+
+
+def test_codex_logged_out_is_warning_while_others_work(codex):
+    codex.results[("/x/codex", "login", "status")] = (1, "Not logged in\n")
+    c = by_name(doctor.run_checks())["Codex CLI"]
+    assert not c.ok and c.warning and c.fix == "codex login"
+
+
+def test_codex_mcp_entry_problems(codex):
+    f = Path.home() / ".codex/config.toml"
+    f.write_text('[mcp_servers.bridge]\nurl = "http://127.0.0.1:7878/mcp"\n')
+    assert "older URL entry" in by_name(doctor.run_checks())["Codex MCP entry"].detail
+    f.write_text('[mcp_servers.bridge]\ncommand = "/x/bridge"\nargs = ["mcp"]\nenabled = false\n')
+    assert "disabled" in by_name(doctor.run_checks())["Codex MCP entry"].detail
+    f.write_text("not = [toml")
+    assert "unreadable" in by_name(doctor.run_checks())["Codex MCP entry"].detail
+    f.unlink()
+    assert "missing" in by_name(doctor.run_checks())["Codex MCP entry"].detail
+
+
+def test_codex_config_is_scanned_for_the_token(codex):
+    (Path.home() / ".codex/config.toml").write_text('[mcp_servers.old]\nenv = { T = "tok" }\n')
+    assert not by_name(doctor.run_checks())["Token"].ok

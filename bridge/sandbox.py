@@ -166,6 +166,11 @@ def build_profile(
         # extension or skill into the user's own Pi.
         pi_agent = _re_escape(_real(f"{home}/.pi/agent"))
         rules.append(_regex(f"^{pi_agent}/(auth|mcp-auth)\\.json(\\.lock)?$"))
+    elif harness == Harness.CODEX:
+        # CODEX_HOME is per-task (runtime_write_paths). Only the shared login is written in the
+        # user's Codex folder, when Codex refreshes it through the per-task auth.json link.
+        codex = _re_escape(_real(os.environ.get("CODEX_HOME") or f"{home}/.codex"))
+        rules.append(_regex(f"^{codex}/auth\\.json$"))
     rules += [_subpath(_real(p)) for p in extra_write_paths or []]
 
     locked: list[str] = []
@@ -233,13 +238,15 @@ def worker_env(
     harness: Harness,
     worker_token: str,
     cursor_config_dir: Path | None = None,
+    codex_home: Path | None = None,
     excludes_file: Path | None = None,
 ) -> dict[str, str]:
     """Copy of base_env with: ANTHROPIC_API_KEY removed (kept for Pi, whose Anthropic provider
     may use it); BRIDGE_TASK_TOKEN set; git gc.auto=0 (and
     core.excludesFile=<excludes_file> when given) via GIT_CONFIG_COUNT/KEY/VALUE; TMPPREFIX under
     the per-user temp dir; CURSOR_CONFIG_DIR for Cursor; PI_OFFLINE=1 for Pi (no startup calls to
-    pi.dev, no model-catalog writes), with Pi's own folder overrides removed (Bridge passes flags)."""
+    pi.dev, no model-catalog writes), with Pi's own folder overrides removed (Bridge passes flags);
+    CODEX_HOME=<codex_home> for Codex (Bridge's per-task folder)."""
     env = dict(base_env)
     if harness != Harness.PI:
         env.pop("ANTHROPIC_API_KEY", None)
@@ -266,6 +273,10 @@ def worker_env(
         env["CURSOR_CONFIG_DIR"] = str(cursor_config_dir)
     else:
         env.pop("CURSOR_CONFIG_DIR", None)
+    if harness == Harness.CODEX:
+        if codex_home is None:
+            raise ValueError("Codex workers need a Bridge-owned CODEX_HOME")
+        env["CODEX_HOME"] = str(codex_home)
     if harness == Harness.PI:
         env["PI_OFFLINE"] = "1"
         for name in ("PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"):
