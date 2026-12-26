@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -126,6 +128,55 @@ def test_snapshot_captures_uncommitted_without_touching_user_state(repo, wt_root
     assert git(repo, "status", "--porcelain", "--ignored") == status_before
     assert (repo / ".git" / "index").read_bytes() == index_before
     assert git(repo, "rev-parse", "HEAD") == head
+
+
+def test_snapshot_does_not_rehash_unchanged_files(repo, wt_root):
+    # The snapshot's throwaway index starts from a copy of the user's, so `add -A` trusts its stat
+    # cache and only reads files that changed. A cold index would read (hash) every tracked file:
+    # on a repo with gigabytes of tracked files that took ~30 s. An unreadable but unchanged file
+    # proves it is never opened.
+    locked = repo / "b.txt"
+    old = time.time() - 60  # older than the index, so git's racy-entry check trusts the cache
+    os.utime(locked, (old, old))
+    git(repo, "update-index", "--refresh")  # the user's stat cache now matches the file
+    dirty(repo)
+    locked.chmod(0)
+    try:
+        info = gitflow.prepare_worktree(repo, TID, wt_root, None)
+    finally:
+        locked.chmod(0o644)
+    assert info.snapshot is True
+    assert (info.path / "a.txt").read_text() == "a1\nuser edit\n"
+    assert (info.path / "b.txt").read_text() == (repo / "b.txt").read_text()
+
+
+def test_snapshot_sees_through_index_flags_and_staged_state(repo, wt_root):
+    # Index flags that make `add -A` skip a file must not hide the user's edit from the snapshot.
+    git(repo, "update-index", "--assume-unchanged", "a.txt")
+    (repo / "a.txt").write_text("a1\nhidden edit\n")
+    # Staged, then changed back in the working tree: the snapshot follows the working tree.
+    (repo / "b.txt").write_text("staged only\n")
+    git(repo, "add", "b.txt")
+    original_b = git(repo, "show", "HEAD:b.txt") + "\n"
+    (repo / "b.txt").write_text(original_b)
+    index_before = (repo / ".git" / "index").read_bytes()
+
+    info = gitflow.prepare_worktree(repo, TID, wt_root, None)
+
+    assert info.snapshot is True
+    assert (info.path / "a.txt").read_text() == "a1\nhidden edit\n"
+    assert (info.path / "b.txt").read_text() == original_b
+    assert (repo / ".git" / "index").read_bytes() == index_before
+
+
+def test_snapshot_without_an_index_file(repo, wt_root):
+    (repo / ".git" / "index").unlink()  # possible after some tools; git treats it as empty
+    dirty(repo)
+    info = gitflow.prepare_worktree(repo, TID, wt_root, None)
+    assert info.snapshot is True
+    assert (info.path / "a.txt").read_text() == "a1\nuser edit\n"
+    assert (info.path / "b.txt").read_text() == (repo / "b.txt").read_text()
+    assert (info.path / "new.txt").read_text() == "untracked\n"
 
 
 def test_snapshot_without_configured_identity(repo, wt_root, monkeypatch):

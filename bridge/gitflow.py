@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -149,6 +150,46 @@ def _identity_env(repo: Path) -> dict[str, str]:
     return extra
 
 
+def _copy_user_index(repo: Path, dest: Path) -> bool:
+    """Copy the user's index file to dest, keeping its mtime (git's racy-entry check compares
+    file times with the index's). False if there is no index to copy."""
+    src = _run(repo, "rev-parse", "--path-format=absolute", "--git-path", "index").stdout.strip()
+    if not src or not Path(src).is_file():
+        return False
+    try:
+        shutil.copy2(src, dest)
+    except OSError:
+        return False
+    return True
+
+
+def _snapshot_tree_from_user_index(repo: Path, index: Path, env: dict[str, str]) -> str | None:
+    """Tree of the working tree, from a copy of the user's index. The copy carries the user's stat
+    cache, so `add -A` reads only files that changed; starting from `read-tree HEAD` instead makes
+    git hash every tracked file (~30 s on a repo with gigabytes of tracked files). Entries marked
+    assume-unchanged or skip-worktree are cleared first, since `add -A` would skip them. None if
+    git can't use the copy (the caller then starts from HEAD)."""
+    listing = _run(repo, "ls-files", "-v", "-z", env=env)
+    if listing.returncode != 0:
+        return None
+    # `ls-files -v`: lowercase tag = assume-unchanged, "S" = skip-worktree.
+    flagged = [e[2:] for e in listing.stdout.split("\0") if len(e) > 2 and (e[0].islower() or e[0] == "S")]
+    if flagged:
+        p = subprocess.run(
+            ["git", "-C", str(repo), "update-index", "--no-assume-unchanged", "--no-skip-worktree", "-z", "--stdin"],
+            input="\0".join(flagged) + "\0",
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        if p.returncode != 0:
+            return None
+    if _run(repo, "add", "-A", env=env).returncode != 0:
+        return None
+    p = _run(repo, "write-tree", env=env)
+    return p.stdout.strip() if p.returncode == 0 and p.stdout.strip() else None
+
+
 def _snapshot(repo: Path, task_id: str, head: str) -> tuple[str, bool]:
     """Commit the user's working tree (tracked edits + untracked, not ignored) on top of HEAD
     using a throwaway index, so the user's index and files are never touched.
@@ -160,10 +201,14 @@ def _snapshot(repo: Path, task_id: str, head: str) -> tuple[str, bool]:
             "sparse checkouts can't be snapshotted; pass base_branch to start from a branch tip"
         )
     with tempfile.TemporaryDirectory(prefix="bridge-index-") as tmp:
-        env = _env({"GIT_INDEX_FILE": str(Path(tmp) / "index")})
-        _git(repo, "read-tree", head, env=env, what="snapshot (read-tree)")
-        _git(repo, "add", "-A", env=env, what="snapshot (add -A)")
-        tree = _git(repo, "write-tree", env=env, what="snapshot (write-tree)")
+        index = Path(tmp) / "index"
+        env = _env({"GIT_INDEX_FILE": str(index)})
+        tree = _snapshot_tree_from_user_index(repo, index, env) if _copy_user_index(repo, index) else None
+        if tree is None:
+            index.unlink(missing_ok=True)
+            _git(repo, "read-tree", head, env=env, what="snapshot (read-tree)")
+            _git(repo, "add", "-A", env=env, what="snapshot (add -A)")
+            tree = _git(repo, "write-tree", env=env, what="snapshot (write-tree)")
     if tree == _git(repo, "rev-parse", f"{head}^{{tree}}"):
         return head, False
     commit = _git(
